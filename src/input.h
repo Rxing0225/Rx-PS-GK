@@ -7,6 +7,52 @@ void damage(int x, int y, int w, int h) {
     RECT z{x, y, x + w, y + h};
     InvalidateRect(win, &z, FALSE);
 }
+void nudge(int dx, int dy) {
+    if (!canTranslate()) {
+        transformPixels(1., 1., 0., dx, dy);
+        changed();
+        return;
+    }
+    bool wasProof = studio::proofRaster.current();
+    auto z = translatePixels(dx, dy);
+    if (wasProof) {
+        changed();
+        return;
+    }
+    int previous = scrollY;
+    focusLayer();
+    titleBar();
+    if (tipVisible || previous != scrollY || previewActive || controls.empty()) {
+        refresh();
+        return;
+    }
+    damage(0, 0, pw, S(52));
+    if (!hideUI) {
+        int k = int(doc.layers.size()) - 1 - doc.cur - scrollY;
+        if (workspace == 1 || historyTab || k < 0 || k >= visibleRows)
+            damage(S(side), S(102), pw - S(side), ph - S(102));
+        else {
+            int t = rowsRect.y + k * rowH;
+            damage(S(side), S(t) - 2, pw - S(side), S(t + rowH) - S(t) + 4);
+        }
+    }
+    auto v = dev(view);
+    if (tool == MOVE) {
+        // Handles can jump to document bounds if the last opaque pixel leaves the canvas.
+        if (xf.bounds().w == doc.w || xf.bounds().h == doc.h || z.empty() || z.x == 0 || z.y == 0 ||
+            z.right() == doc.w || z.bottom() == doc.h) {
+            damage(v.x, v.y, v.w, v.h);
+            return;
+        }
+    }
+    if (z.empty())
+        return;
+    int margin = 4 + (tool == MOVE ? S(30) : 0);
+    int l = sx(z.x) - margin, t = sy(z.y) - margin;
+    auto q = Box{l, t, sx(z.right()) + margin - l, sy(z.bottom()) + margin - t}.cut(v);
+    if (!q.empty())
+        damage(q.x, q.y, q.w, q.h);
+}
 void pointer(int x, int y) {
     px = x;
     py = y;
@@ -17,6 +63,12 @@ void adjust() {
     auto z = dev(dragging.box);
     double t = clamp((px - z.x) / double(max(1, z.w - 1)), 0., 1.),
            v = clamp((py - z.y) / double(max(1, z.h - 1)), 0., 1.);
+    if (drag >= CURVEPOINT && drag < CURVEPOINT + 3) {
+        int top = S(dragging.box.y + 6), bottom = S(dragging.box.bottom() - 7);
+        double f = (bottom - py) / double(max(1, bottom - top));
+        setParam(drag - CURVEPOINT, clamp(rnd(f * 255), 0, 255));
+        return;
+    }
     if (drag >= PARAM && drag < PARAM + 3) {
         auto& p = params[drag - PARAM];
         setParam(drag - PARAM, p.lo + rnd(t * (p.hi - p.lo)));
@@ -32,6 +84,8 @@ void adjust() {
         fg = hsv(hue, satn, val);
     }
     if (drag == ALPHA) {
+        if (doc.layer().opacity == rnd(t * 255))
+            return;
         doc.layer().opacity = rnd(t * 255);
         invalidate(doc.area());
     }
@@ -72,7 +126,8 @@ void mouseStart(bool middle = false) {
     KillTimer(win, 2);
     int id = testHit(mx, my, &dragging);
     if (previewActive && !middle && !holdingSpace) {
-        if (id >= PARAM && id < PARAM + int(params.size())) {
+        if ((id >= PARAM && id < PARAM + int(params.size())) ||
+            (id >= CURVEPOINT && id < CURVEPOINT + 3)) {
             drag = id;
             SetCapture(win);
             adjust();
@@ -81,6 +136,13 @@ void mouseStart(bool middle = false) {
         return;
     }
     if (id && !middle) {
+        if (down(VK_CONTROL) && ((id >= LAYER && id < LAYER + 40) || (id >= LMASK && id < LMASK + 40))) {
+            bool mask = id >= LMASK;
+            auto& l = doc.layers.at(id - (mask ? LMASK : LAYER));
+            loadAlpha(mask ? l.mask : l.img, mask);
+            notice(mask ? L"已选择蒙版中非黑色区域" : L"已选择图层中所有非透明像素");
+            return;
+        }
         if (id >= LAYER && id < LAYER + 40) {
             doc.select(id - LAYER);
             movingLayer = overLayer = doc.cur;
@@ -115,7 +177,17 @@ void mouseStart(bool middle = false) {
     offx = ox;
     offy = oy;
     xf.reset();
-    if (t == MOVE)
+    if (t == MOVE && down(VK_CONTROL) && !down(VK_MENU) && !doc.sel.active() &&
+        doc.area().inside(ax, ay)) {
+        for (int k = int(doc.layers.size()) - 1; k >= 0; --k) {
+            auto& lay = doc.layers[k];
+            if (lay.visible && !lay.locked && a(lay.composite(0, ax, ay))) {
+                doc.select(k);
+                focusLayer();
+                break;
+            }
+        }
+    } else if (t == MOVE)
         xf.handle = xf.hoverNode();
     if (t == ZOOM) {
         scaleAt(zoom * (down(VK_MENU) ? .8 : 1.25), px, py);
@@ -130,22 +202,22 @@ void mouseStart(bool middle = false) {
         return;
     }
     if ((down(VK_MENU) || t == PICK) && t != HAND && doc.area().inside(ax, ay)) {
+        if (t == PICK && down(VK_SHIFT)) {
+            studio::readout(ax, ay);
+            return;
+        }
         color(sample(ax, ay));
         notice(L"已采样  " + hex(fg));
         return;
     }
     if (t == TEXTTOOL) {
-        vector<Field> f{{L"文字内容", L""},
-                        {L"字体", typeface},
-                        {L"字号 (px)", num(fontSize)},
-                        {L"样式", bold ? L"1" : L"0", {L"常规", L"粗体"}}};
-        if (form(L"添加文字", f, L"用 \\n 换行，文字将栅格化到新图层。") && !f[0].value.empty()) {
-            typeface = f[1].value;
-            fontSize = number(f[2].value, 1, 1500);
-            bold = f[3].value == L"1";
-            addText(ax, ay, f[0].value);
-            changed();
-        }
+        editTypeDialog(ax, ay, false);
+        changed();
+        return;
+    }
+    if (doc.target().obj && (t == FILL || t == STAMP || t == ERASE || t == BRUSH || t == GRAD ||
+                             t == LINE || t == RECTANGLE || t == ELLIPSE)) {
+        notice(L"请新建图层绘制，或使用「图层 → 创建 8 位像素副本」。");
         return;
     }
     if (t == WAND || t == FILL) {
@@ -162,6 +234,10 @@ void mouseStart(bool middle = false) {
         cloneY = srcY - ay;
     }
     if (t == STAMP || t == ERASE || t == BRUSH) {
+        if (studio::proofRaster.current()) {
+            studio::proofRaster.off();
+            refresh();
+        }
         beginEdit(toolNames[t]);
         coverage = Grid(doc.w, doc.h);
         dab(ax, ay);
@@ -324,7 +400,7 @@ void keypress(int key) {
         if (key == VK_ESCAPE)
             command(CANCELFX);
         else if (key == VK_RETURN)
-            command(APPLY);
+            command(ctrl ? COPYFX : APPLY);
         else if (key == VK_SPACE)
             holdingSpace = true;
         else if (ctrl && key == '0')
@@ -344,7 +420,10 @@ void keypress(int key) {
     if (ctrl) {
         switch (key) {
         case 'O':
-            id = shift ? PLACE : OPEN;
+            id = alt ? PLACESTUDIO : shift ? PLACE : OPEN;
+            break;
+        case 'P':
+            id = shift ? PROOFSET : PROOFTOGGLE;
             break;
         case 'N':
             id = shift ? ADD : NEW;
@@ -368,7 +447,10 @@ void keypress(int key) {
             id = PASTE;
             break;
         case 'E':
-            id = shift ? EXPORT : MERGE;
+            id = shift && alt ? STAMPVISIBLE : alt ? MASTEROUT : shift ? EXPORT : MERGE;
+            break;
+        case VK_RETURN:
+            id = doc.layer().img.obj ? GRADEOBJ : EDITTYPE;
             break;
         case 'J':
             id = DUP;
@@ -457,6 +539,9 @@ void keypress(int key) {
             bg = ~0u;
             refresh();
             return;
+        case VK_F8:
+            id = PROOFRASTER;
+            break;
         case VK_F6:
             id = SKIN + (theme + 1) % 3;
             break;
@@ -479,9 +564,7 @@ void keypress(int key) {
         case VK_RIGHT:
         case VK_DOWN: {
             int t = shift ? 10 : 1;
-            transformPixels(1., 1., 0., t * ((key == VK_RIGHT) - (key == VK_LEFT)),
-                            t * ((key == VK_DOWN) - (key == VK_UP)));
-            changed();
+            nudge(t * ((key == VK_RIGHT) - (key == VK_LEFT)), t * ((key == VK_DOWN) - (key == VK_UP)));
             return;
         }
         }

@@ -1,9 +1,23 @@
+#if defined(MZ_PERF) || defined(MZ_REVIEW)
+#include "form.h"
+#include "record.h"
+#endif
 #include "input.h"
 #ifdef MZ_GUIDE
 #include "guide.h"
 #endif
 #ifdef MZ_GUI_TEST
 #include "uitest.h"
+#endif
+#ifdef MZ_STUDIO
+#include "studio_test.h"
+#endif
+#ifdef MZ_REVIEW
+#include "review.h"
+#endif
+#ifdef MZ_PERF
+#define RX_OPTIMIZED
+#include "perf.h"
 #endif
 #ifdef MZ_TEST
 #include "test.h"
@@ -115,11 +129,12 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_PAINT: {
+            PaintDamage areas(h);
             PAINTSTRUCT ps;
             auto dst = BeginPaint(h, &ps);
             try {
                 if (ready)
-                    paint(dst, ps.rcPaint);
+                    areas.draw(dst, ps.rcPaint);
             } catch (...) {
                 EndPaint(h, &ps);
                 throw;
@@ -179,7 +194,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             int id = testHit(mx, my);
             if (id >= LAYER && id < LAYER + 40) {
                 doc.select(id - LAYER);
-                command(RENAME);
+                bool thumb = mx >= side + 46 && mx < side + 90;
+                command(thumb && doc.layer().img.obj    ? GRADEOBJ
+                        : thumb && doc.layer().img.type ? EDITTYPE
+                                                        : RENAME);
             } else if (view.inside(mx, my) && tool == CROP && doc.sel.active())
                 command(CROPNOW);
             else
@@ -371,6 +389,12 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         SetTimer(win, 1, 500, nullptr);
 #ifdef MZ_GUIDE
         return captureGuide();
+#elif defined(MZ_STUDIO)
+        return studio::runTests();
+#elif defined(MZ_REVIEW)
+        return review::run();
+#elif defined(MZ_PERF)
+        return perfTest();
 #elif defined(MZ_GUI_TEST)
         return guiTest();
 #endif

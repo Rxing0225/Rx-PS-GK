@@ -106,8 +106,9 @@ void settingsBar() {
     int end = W - 3 * (W >= 1140 ? 78 : 61) - 39;
     if (previewActive) {
         icon(IC_BALANCE, 32, 77, ACC, 21);
-        label({56, 53, end - 190, 48}, Str(L"调整    /    ") + effectNames[adjustment], TXT, 0,
+        label({56, 53, end - 385, 48}, Str(L"调整    /    ") + effectNames[adjustment], TXT, 0,
               headFont);
+        chip(COPYFX, {end - 312, 61, 124, 32}, L"应用到副本");
         label({end - 180, 53, 180, 48}, L"Enter 应用    Esc 取消", MUTED, 2, smallFont);
         return;
     }
@@ -148,6 +149,8 @@ void settingsBar() {
         opt(FONTNAME, typeface, 125);
         opt(FONTSIZE, num(fontSize) + L" px", 77);
         opt(BOLD, L"粗体", 62, bold);
+        if (doc.layer().img.type && x + 282 < end)
+            opt(EDITTYPE, L"编辑当前文字", 116, true);
     }
     if (tool == RECTANGLE || tool == ELLIPSE)
         opt(SHAPEFILL, solid ? L"填充" : L"描边", 72, true);
@@ -163,7 +166,13 @@ void settingsBar() {
     }
     if (tool == MOVE) {
         opt(TRANSFORM, L"数值变换", 90);
-        txt(L"拖动角点缩放，拖动圆点旋转，方向键微调", 352);
+        if (doc.layer().img.obj && !doc.masking) {
+            opt(REPLACEOBJ, L"替换内容", 88);
+            opt(COPYRASTER, L"像素副本", 88);
+            if (x + 120 < end)
+                opt(PROOFTOGGLE, L"软打样", 78, studio::displayView && studio::displayView->proof);
+        } else
+            txt(L"Ctrl 单击选层，拖动角点缩放，圆点旋转", 352);
     }
     if (tool == CROP)
         txt(L"拖出裁剪范围    Enter 应用    Esc 取消", 350);

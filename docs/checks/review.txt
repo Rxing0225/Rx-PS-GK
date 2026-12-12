@@ -1,0 +1,8 @@
+Alpha / 12 blend modes / apply mask / stamp and undo PASS  peakWS=23003136 peakCommit=20545536 GDI=17
+Box blur radii 1-60 / tile edges / selection / mask / undo redo PASS  peakWS=23035904 peakCommit=20545536 GDI=17
+40 offset combinations / 1000 translations with undo / alpha selection / center PASS  peakWS=23064576 peakCommit=20545536 GDI=17
+Type layer edit duplicate nudge PSD reopen rasterize undo / save error and file protection PASS  peakWS=25186304 peakCommit=20545536 GDI=18
+Movement preview vs commit, normal / mask / elliptical selection PASS  peakWS=31608832 peakCommit=20545536 GDI=23
+4 DPI x 3 workspaces x 2 tools, full DIB and hit list parity / curve handles and adjustment copies PASS  peakWS=52981760 peakCommit=39653376 GDI=24
+WS limit 1 private limit 1
+PASS

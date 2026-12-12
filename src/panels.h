@@ -42,6 +42,38 @@ int inspector() {
     int ht = photo ? clamp(H / 10, 62, 108) : clamp(H / 6, 96, 165);
     int height = folded ? 46 : photo ? ht + 146 : ht + 94;
     plate({side, y, W - side - 12, height});
+    if (auto obj = doc.layer().img.obj; obj && !doc.masking) {
+        svRect = {};
+        hueRect = {};
+        auto source = obj->source;
+        label({x, y + 1, w - 32, 44}, source->raw ? L"RAW   /   智能显影" : L"智能对象", TXT, 0,
+              headFont);
+        btn(COLLAPSE, {x + w - 18, y + 9, 26, 28}, folded ? IC_DOWN : IC_UP, L"折叠智能对象属性", false,
+            15);
+        if (folded)
+            return y + height + 12;
+        auto profile = obj->input();
+        auto ev = obj->grade.ev;
+        wchar_t exposure[40]{};
+        swprintf_s(exposure, L"%+.2f EV", ev * .01);
+        label({x, y + 38, w, 24},
+              num(source->w) + L" × " + num(source->h) + L"   /   " +
+                  (profile->cmyk ? L"CMYK " : L"RGB ") + num(source->bits) +
+                  (source->bits == 32 ? L"F" : L""),
+              MUTED, 0, smallFont);
+        label({x, y + 60, w, 23}, profile->name, ACC, 0, smallFont);
+        hit(OBJINFO, {x, y + 38, w, 46}, L"查看源文件、合成与屏幕 ICC");
+        int third = (w - 12) / 3, half = (w - 6) / 2;
+        chip(EXDOWN, {x, y + 91, third, 29}, L"− 0.25");
+        chip(GRADEOBJ, {x + third + 6, y + 91, w - 2 * third - 12, 29}, exposure, true);
+        chip(EXUP, {x + w - third, y + 91, third, 29}, L"+ 0.25");
+        if (height >= 236)
+            histogram.draw({x, y + 130, w, height - 187});
+        chip(profile->cmyk ? INKS : GRADEOBJ, {x, y + height - 47, half, 32},
+             profile->cmyk ? L"分色调整" : L"显影参数", true);
+        chip(MASTEROUT, {x + half + 6, y + height - 47, half, 32}, L"导出母版");
+        return y + height + 12;
+    }
     label({x, y + 1, photo ? w - 36 : 74, 44}, photo ? L"亮度直方图" : L"颜色", TXT, 0, headFont);
     if (!photo) {
         rr({x + w - 134, y + 13, 21, 21}, RAIL, 6);
@@ -194,13 +226,21 @@ void dock() {
                 rr(z, active ? TINT : SOFT, 8);
             if (active)
                 rr({z.x, t + 8, 3, rowH - 18}, ACC, 2);
-            hit(LAYER + i, z, L"拖动排序    双击改名    右键操作");
+            hit(LAYER + i, z,
+                lay.img.obj    ? L"双击缩略图显影    图层菜单可替换内容"
+                : lay.img.type ? L"双击缩略图编辑文字    双击名称改名"
+                               : L"拖动排序    Ctrl 单击载入选区    右键操作");
             icon(lay.visible ? IC_EYE : IC_HIDE, side + 26, t + rowH / 2,
                  lay.visible ? (active ? ACC : TXT) : MUTED, 17);
             hit(EYE + i, {side + 8, t, 34, rowH}, L"显示或隐藏图层");
             int left = side + 46;
             Box pic{left, t + (rowH - 32) / 2, 44, 31};
             thumb(lay.img, pic, active && !doc.masking, i * 2);
+            if (lay.img.type || lay.img.obj) {
+                Box tag{pic.x + pic.w - 15, pic.bottom() - 16, 17, 17};
+                rr(tag, ACC, 5);
+                label(tag, lay.img.obj ? L"S" : L"T", ONACC, 1, smallFont);
+            }
             left += 55;
             if (lay.mask.w) {
                 Box maskBox{left - 5, pic.y, 38, 31};
@@ -245,12 +285,19 @@ void status() {
     btn(PLUS, {94, y + 5, 25, 26}, IC_PLUS, L"放大    Ctrl++", false, 15);
     btn(FIT, {126, y + 5, 28, 26}, IC_FIT, L"适合窗口    Ctrl+0", false, 16);
     rect({166, y + 10, 1, 16}, EDGECLR);
-    label({183, y, 225, 36}, num(doc.w) + L" × " + num(doc.h) + L" px    ·    RGB 8", MUTED, 0,
-          smallFont);
+    auto opt = studio::outputOf(doc);
+    bool proof = studio::displayView && studio::displayView->proof;
+    label({180, y, 215, 36},
+          num(doc.w) + L" × " + num(doc.h) + L"   ·   " + (opt.space->cmyk ? L"CMYK " : L"RGB ") +
+              num(opt.bits) + (opt.bits == 32 ? L"F" : L"") + (proof ? L"  校样" : L""),
+          proof ? ACC : MUTED, 0, smallFont);
+    hit(COLORSET, {180, y, 215, 36}, L"合成与输出  ·  " + opt.space->name + L"    单击更改空间与位深");
     Control c;
     testHit(mx, my, &c);
     bool prompt = GetTickCount64() < feedbackTime;
     Str s = prompt ? feedback : c.tip;
+    if (s.empty() && studio::proofRaster.current())
+        s = L"母版预览    ·    F8 返回编辑预览";
     if (s.empty()) {
         if (tool == STAMP)
             s = L"Alt + 单击设置仿制源，再拖动画笔";
@@ -272,7 +319,7 @@ void status() {
         label({W - 405, y, 153, 36}, L"X  " + num(ix(px)) + L"     Y  " + num(iy(py)), MUTED, 2,
               smallFont);
     icon(IC_DOT, W - 221, y + 18, hardWS && hardPriv ? ACC : 0xffffa650, 17);
-    label({W - 211, y, 81, 36}, num(int((ws + 500000) / 1000000)) + L" MB", MUTED, 1, smallFont);
+    label({W - 211, y, 81, 36}, num(int((workingSet + 500000) / 1000000)) + L" MB", MUTED, 1, smallFont);
     hit(ABOUT, {W - 236, y, 105, 36}, L"内存用量与上限");
     rect({W - 125, y + 9, 1, 18}, EDGECLR);
     for (int i = 0; i < 3; i++) {

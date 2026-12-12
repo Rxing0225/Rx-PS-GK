@@ -137,36 +137,65 @@ struct Buffer {
 };
 Str typeface = L"微软雅黑";
 bool bold = false;
-void addText(int x, int y, Str str) {
-    if (str.empty())
-        return;
+Grid renderType(const TypeSpec& t) {
+    Grid img(doc.w, doc.h);
+    Str str = t.content;
     for (size_t i = 0; (i = str.find(L"\\n", i)) != Str::npos; i++)
         str.replace(i, 2, L"\n");
-    beginEdit(L"文字图层");
-    Layer l(str.substr(0, 26), doc.w, doc.h);
-    HFONT font = CreateFontW(-fontSize, 0, 0, 0, bold ? 700 : 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
-                             ANTIALIASED_QUALITY, 0, typeface.c_str());
     Buffer buf;
     buf.make(min(doc.w, 2048), min(doc.h, 192));
-    auto prev = SelectObject(buf.dc, font);
+    HFONT font = CreateFontW(-t.size, 0, 0, 0, t.bold ? 700 : 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                             ANTIALIASED_QUALITY, 0, t.face.c_str());
+    check(font != nullptr, L"无法创建字体。");
+    struct FontScope {
+        HDC dc;
+        HFONT font;
+        HGDIOBJ prev;
+        ~FontScope() {
+            SelectObject(dc, prev);
+            DeleteObject(font);
+        }
+    } scope{buf.dc, font, SelectObject(buf.dc, font)};
     SetTextColor(buf.dc, RGB(255, 255, 255));
-    RECT rc{0, 0, 0, 0};
+    RECT rc{};
     DrawTextW(buf.dc, str.c_str(), -1, &rc, DT_CALCRECT | DT_NOPREFIX);
+    int x = t.x, y = t.y;
     for (int j = max(0, y); j < min(doc.h, y + int(rc.bottom) + 10); j += buf.h)
-        for (int i = max(0, x); i < min(doc.w, x + int(rc.right) + fontSize); i += buf.w) {
+        for (int i = max(0, x); i < min(doc.w, x + int(rc.right) + t.size); i += buf.w) {
             GdiFlush();
             fill_n(buf.ptr, buf.w * buf.h, 0);
-            RECT z{x - i, y - j, x - i + rc.right + fontSize, y - j + rc.bottom + 10};
+            RECT z{x - i, y - j, x - i + rc.right + t.size, y - j + rc.bottom + 10};
             DrawTextW(buf.dc, str.c_str(), -1, &z, DT_NOPREFIX | DT_NOCLIP);
             GdiFlush();
-            l.img.each({i, j, buf.w, buf.h}, [&](int xx, int yy, P& p) {
-                p = alpha(fg, mul(lum(buf.ptr[(yy - j) * buf.w + xx - i]), opacity()));
-            });
+            for (int yy = j; yy < min(img.h, j + buf.h); ++yy)
+                for (int xx = i; xx < min(img.w, i + buf.w); ++xx) {
+                    int v = mul(lum(buf.ptr[(yy - j) * buf.w + xx - i]), a(t.ink));
+                    if (v)
+                        img.put(xx, yy, alpha(t.ink, v));
+                }
         }
-    SelectObject(buf.dc, prev);
-    DeleteObject(font);
-    doc.add(move(l));
+    img.type = make_shared<TypeSpec>(t);
+    return img;
+}
+void setType(TypeSpec spec, bool replace) {
+    check(!spec.content.empty() && !spec.face.empty(), L"请输入文字和字体。");
+    if (replace) {
+        doc.editable();
+        check(doc.layer().img.type != nullptr, L"该图层没有可编辑文字。");
+    }
+    auto next = renderType(spec);
+    beginEdit(replace ? L"编辑文字" : L"文字图层");
+    if (!replace)
+        doc.add(Layer(spec.content.substr(0, 26), doc.w, doc.h));
+    else if (doc.layer().name == doc.layer().img.type->content.substr(0, 26))
+        doc.layer().name = spec.content.substr(0, 26);
+    doc.layer().img = move(next);
+    doc.masking = false;
     commit();
+}
+void addText(int x, int y, Str str) {
+    if (!str.empty())
+        setType({str, typeface, x, y, fontSize, bold, alpha(fg, opacity())}, false);
 }
 Doc demo() {
     Doc d;

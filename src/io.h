@@ -212,6 +212,78 @@ void packRow(const vector<BYTE>& raw, vector<BYTE>& enc) {
         enc.insert(enc.end(), raw.begin() + start, raw.begin() + i);
     }
 }
+// rxTx is private layer metadata. The standard pixel channels are always the source of truth.
+// A raster fingerprint prevents applying a stale recipe after editing in another application.
+uint64_t typeFingerprint(const Grid& im) {
+    uint64_t hash = uint64_t(im.w) << 32 | im.h;
+    for (int k = 0; k < int(im.data.size()); ++k) {
+        const P* p = im.read(k);
+        if (!p && im.base == 0)
+            continue;
+        int w = min(T, im.w - k % im.nx * T), h = min(T, im.h - k / im.nx * T);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                P q = p ? p[y * T + x] : im.base;
+                if (q) {
+                    hash = (hash ^ unsigned(k * N + y * T + x)) * 1099511628211ull;
+                    hash = (hash ^ q) * 1099511628211ull;
+                }
+            }
+    }
+    return hash;
+}
+void writeType(Bin& f, const Grid& im) {
+    const auto& t = *im.type;
+    auto hash = typeFingerprint(im);
+    f.tag("8BIM");
+    f.tag("rxTx");
+    auto length = f.mark();
+    f.four(1);
+    f.four(unsigned(hash >> 32));
+    f.four(unsigned(hash));
+    f.four(t.x);
+    f.four(t.y);
+    f.four(t.size);
+    f.four(t.bold);
+    f.four(t.ink);
+    for (auto* str : {&t.face, &t.content}) {
+        f.four(unsigned(str->size()));
+        for (wchar_t c : *str)
+            f.two(c);
+    }
+    if ((f.tell() - length) % 4)
+        f.two(0);
+    f.patch(length);
+}
+shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
+    if (end - f.tell() < 40 || f.u32() != 1)
+        return {};
+    auto spec = make_shared<TypeSpec>();
+    hash = uint64_t(f.u32()) << 32;
+    hash |= f.u32();
+    spec->x = int(f.u32());
+    spec->y = int(f.u32());
+    spec->size = int(f.u32());
+    spec->bold = f.u32() != 0;
+    spec->ink = f.u32();
+    if (spec->x < -65536 || spec->x > 65536 || spec->y < -65536 || spec->y > 65536 || spec->size < 1 ||
+        spec->size > 1500)
+        return {};
+    for (auto* str : {&spec->face, &spec->content}) {
+        if (end - f.tell() < 4)
+            return {};
+        unsigned n = f.u32();
+        if (!n || n > 1024 || end - f.tell() < 2 * n)
+            return {};
+        for (unsigned i = 0; i < n; ++i) {
+            auto ch = wchar_t(f.u16());
+            if (!ch)
+                return {};
+            str->push_back(ch);
+        }
+    }
+    return spec;
+}
 void writePSD(const Str& path) {
     Bin f(path, true);
     f.tag("8BPS");
@@ -254,7 +326,7 @@ void writePSD(const Str& path) {
             f.four(0);
             f.four(doc.h);
             f.four(doc.w);
-            f.one(255);
+            f.one(lum(l.mask.base));
             f.one(0);
             f.two(0);
         } else
@@ -272,6 +344,8 @@ void writePSD(const Str& path) {
         f.four(unsigned(n.size()));
         for (wchar_t c : n)
             f.two(c);
+        if (l.img.type)
+            writeType(f, l.img);
         f.patch(len);
     }
     vector<P> row(doc.w);
@@ -333,6 +407,8 @@ void writePSD(const Str& path) {
 }
 bool compatibility = false;
 struct Rec {
+    shared_ptr<TypeSpec> type;
+    uint64_t hash = 0;
     Box z, m;
     vector<pair<int, unsigned>> chan;
     int base = 255;
@@ -379,8 +455,17 @@ void psdPlane(Bin& f, Grid& im, Box z, int c, int comp, const uint16_t* sizes) {
             continue;
         for (int xx = max(0, z.x); xx < min(im.w, z.right());) {
             int count = min({T - xx % T, im.w - xx, z.right() - xx});
-            P* d = im.write(im.idx(xx, yy)) + Grid::off(xx, yy);
             int sh = c < 0 ? 24 : 16 - c * 8;
+            int tile = im.idx(xx, yy);
+            if (!im.data[tile]) {
+                int base = c == -2 ? lum(im.base) : (im.base >> sh) & 255;
+                auto first = line.data() + (xx - z.x);
+                if (all_of(first, first + count, [=](BYTE v) { return v == base; })) {
+                    xx += count;
+                    continue;
+                }
+            }
+            P* d = im.write(tile) + Grid::off(xx, yy);
             for (int k = 0; k < count; k++, xx++) {
                 int v = line[xx - z.x];
                 d[k] = c == -2 ? gray(v) : ((d[k] & ~(255u << sh)) | (P(v) << sh));
@@ -462,6 +547,12 @@ Doc readPSD(const Str& path) {
                         f.skip(4);
                         string key2 = f.str(4);
                         auto pos = f.end();
+                        check(pos <= extra, L"图层附加信息不完整。");
+                        if (key2 == "rxTx") {
+                            q.type = readType(f, pos, q.hash);
+                            if (!q.type)
+                                compatibility = true;
+                        }
                         if (key2 == "luni") {
                             int len = min(120u, f.u32());
                             l.name.clear();
@@ -498,6 +589,12 @@ Doc readPSD(const Str& path) {
                         }
                         f.go(nextPos);
                     }
+                    if (q.type) {
+                        if (q.hash == typeFingerprint(l.img))
+                            l.img.type = move(q.type);
+                        else
+                            compatibility = true;
+                    }
                 }
             }
         }
@@ -531,7 +628,8 @@ Doc readPSD(const Str& path) {
     d.select(int(d.layers.size()) - 1);
     return d;
 }
-void saveFile(Str path, int quality = 92) {
+#include "rxp.h"
+void saveFile(Str path, int quality = 92, const studio::Output* custom = nullptr) {
     Str suffix = ext(path);
     Str tmp = path + L"." + to_wstring(GetCurrentProcessId()) + L".tmp";
     HANDLE h =
@@ -539,7 +637,13 @@ void saveFile(Str path, int quality = 92) {
     check(h != INVALID_HANDLE_VALUE, L"无法创建输出文件，请选择可写的文件夹。");
     CloseHandle(h);
     try {
-        if (suffix == L".psd")
+        if (suffix == L".rxp")
+            studio::writeProject(tmp);
+        else if ((suffix == L".tif" || suffix == L".tiff") && (custom || studio::special(doc)))
+            studio::writeTiff(tmp, doc, custom ? *custom : studio::outputOf(doc));
+        else if (suffix == L".png" && custom)
+            studio::writePNG16(tmp, doc, *custom);
+        else if (suffix == L".psd")
             writePSD(tmp);
         else
             writeBitmap(tmp, suffix, quality);

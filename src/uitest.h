@@ -38,7 +38,7 @@ int guiTest() {
     auto log = [&](const char* label) {
         memory();
         fprintf(out, "%s %dx%d layers=%d ws=%llu peakWS=%llu private=%llu peakCommit=%llu\n", label, pw,
-                ph, int(doc.layers.size()), ws, peakWS, priv, peakPriv);
+                ph, int(doc.layers.size()), workingSet, peakWS, priv, peakPriv);
         fflush(out);
     };
     try {

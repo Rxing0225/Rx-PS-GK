@@ -17,8 +17,8 @@ int testRun() {
         return 2;
     auto report = [&](const char* s) {
         memory();
-        fprintf(log, "%-28s ws=%llu peakWS=%llu private=%llu peakCommit=%llu ticks=%llu\n", s, ws,
-                peakWS, priv, peakPriv, GetTickCount64());
+        fprintf(log, "%-28s ws=%llu peakWS=%llu private=%llu peakCommit=%llu ticks=%llu\n", s,
+                workingSet, peakWS, priv, peakPriv, GetTickCount64());
         fflush(log);
     };
     try {

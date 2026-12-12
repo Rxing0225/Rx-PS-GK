@@ -1,0 +1,9 @@
+Float alpha and extended range PASS peakWS=23511040 peakCommit=20545536
+Rescale / off-canvas / back, exact PASS peakWS=23629824 peakCommit=20545536
+Rotate and inverse / replace source / undo PASS peakWS=23629824 peakCommit=20545536
+Object metadata / copy / undo redo / RXP source sharing / write guard PASS peakWS=23728128 peakCommit=20545536
+Corrupt project rejected PASS peakWS=24252416 peakCommit=20545536
+Native gradient and mask copy PASS peakWS=24252416 peakCommit=20545536
+Object panel / demo layers / practice PASS peakWS=43507712 peakCommit=30756864
+WS limit 1 private limit 1
+PASS

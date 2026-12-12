@@ -1,0 +1,21 @@
+Float alpha and extended range PASS peakWS=23388160 peakCommit=20525056
+Rescale / off-canvas / back, exact PASS peakWS=23617536 peakCommit=20525056
+Rotate and inverse / replace source / undo PASS peakWS=23617536 peakCommit=20525056
+Object metadata / copy / undo redo / RXP source sharing / write guard PASS peakWS=23724032 peakCommit=20525056
+Corrupt project rejected PASS peakWS=24293376 peakCommit=20525056
+16 bit PNG 65536 steps PASS peakWS=24293376 peakCommit=20525056
+16 bit TIFF 65536 distinct values PASS peakWS=24293376 peakCommit=20525056
+32F HDR TIFF PASS peakWS=24436736 peakCommit=20525056
+16 bit CMYK TIFF native black PASS peakWS=27774976 peakCommit=20525056
+Adobe RGB tagged TIFF PASS peakWS=27774976 peakCommit=20525056
+Composite PSD RGB16 RGB32 CMYK16 RGB16 RLE PASS peakWS=27774976 peakCommit=20525056
+Ten floating point adjustments and RXP curve PASS peakWS=27774976 peakCommit=20525056
+Separations and full precision proof invalidation PASS peakWS=27774976 peakCommit=20525056
+Bad float rejected / tagged RGB and CMYK JPEG PASS peakWS=29642752 peakCommit=20525056
+Four intents / BPC / proof / gamut warning PASS peakWS=30654464 peakCommit=20525056
+Current screen ICC PASS peakWS=30654464 peakCommit=20525056
+Bayer DNG -> linear float -> RXP / TIFF PASS peakWS=30855168 peakCommit=20525056
+Native gradient and mask copy PASS peakWS=30855168 peakCommit=20525056
+Object panel / demo layers / practice PASS peakWS=46899200 peakCommit=34013184
+WS limit 1 private limit 1
+PASS

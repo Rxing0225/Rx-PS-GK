@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rx-PS 离线修图助手"
+  short_description: "按用途选择工程和交付格式，指导 RAW 显影、CMYK 软打样与导出检查"
+  default_prompt: "请用 $rx-ps 带我从光影练习工程开始，保存可编辑副本，并导出带 ICC 的 16 位 PNG。"

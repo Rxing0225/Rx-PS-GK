@@ -1,0 +1,143 @@
+#pragma once
+// Standard PSD composite planes, without interpreting Photoshop's editable objects.
+namespace studio {
+Profile psdResources(Bin& f) {
+    f.go(f.end());
+    auto end = f.end();
+    Profile p;
+    while (f.tell() + 12 <= end) {
+        if (f.str(4) != "8BIM")
+            break;
+        auto id = f.u16();
+        int name = f.byte();
+        f.skip(name + ((name + 1) & 1));
+        auto n = f.u32();
+        check(f.tell() + n <= end, L"PSD 图像资源不完整。");
+        if (id == 1039) {
+            check(n <= maxProfile, L"PSD ICC 过大。");
+            Bytes bytes(n);
+            f.get(bytes.data(), n);
+            p = decodeICC(move(bytes));
+        } else
+            f.skip(n);
+        if (n & 1)
+            f.skip(1);
+    }
+    f.go(end);
+    return p;
+}
+void readPackBits(Bin& f, Bytes& row, int count) {
+    Bytes data(count);
+    f.get(data.data(), data.size());
+    size_t k = 0;
+    for (int i = 0; i < count;) {
+        int v = int(int8_t(data[i++]));
+        if (v == -128)
+            continue;
+        int n = 1 + abs(v);
+        check(k + n <= row.size() && i + (v < 0 ? 1 : n) <= count, L"PSD RLE 长度错误。");
+        if (v < 0)
+            fill_n(row.data() + k, n, data[i++]);
+        else {
+            memcpy(row.data() + k, &data[i], n);
+            i += n;
+        }
+        k += n;
+    }
+    check(k == row.size(), L"PSD RLE 数据不完整。");
+}
+Doc loadPSD(const Str& path) {
+    Bin f(path);
+    check(f.str(4) == "8BPS" && f.u16() == 1, L"需要标准 PSD。");
+    f.skip(6);
+    int channels = f.u16(), h = f.u32(), w = f.u32(), bits = f.u16(), mode = f.u16();
+    dimensions(w, h);
+    validDepth(bits);
+    bool ink = mode == 4;
+    int base = ink ? 4 : 3;
+    check((mode == 3 || mode == 4) && channels >= base && channels <= 56,
+          L"支持 RGB / CMYK 的标准 PSD。");
+    Profile p = psdResources(f);
+    if (p)
+        check(p->cmyk == ink, L"PSD 色彩模式与 ICC 不匹配。");
+    if (bits == 8 && !ink) {
+        Doc d = readPSD(path);
+        if (!p)
+            return d;
+        d.output = make_shared<Output>(Output{p, 8});
+        for (auto& l : d.layers) {
+            Object o{capture(l.img, l.name)};
+            o.assigned = p;
+            l.img = preview(move(o), d.w, d.h);
+        }
+        return d;
+    }
+    auto end = f.end();
+    bool alpha = false;
+    if (end >= f.tell() + 6) {
+        auto layers = f.u32();
+        if (layers >= 2 && f.tell() + layers <= end)
+            alpha = int16_t(f.u16()) < 0 && channels > base;
+    }
+    f.go(end);
+    int comp = f.u16();
+    check(comp == 0 || comp == 1, L"高位深 PSD 请使用原始或 RLE 合成图，ZIP 压缩暂不可读。");
+    int pitch = w * (bits / 8);
+    vector<int> lengths(channels * h, pitch);
+    if (comp)
+        for (auto& n : lengths)
+            n = f.u16();
+    vector<int64_t> offset(lengths.size());
+    int64_t next = f.tell();
+    for (size_t i = 0; i < offset.size(); i++) {
+        offset[i] = next;
+        next += lengths[i];
+    }
+    check(next <= f.length, L"PSD 合成图损坏。");
+    auto s = make_shared<Source>(w, h, bits,
+                                 p     ? p
+                                 : ink ? defaultPress()
+                                       : srgb(),
+                                 stem(path) + L" · 合成图");
+    if (ink && !p)
+        s->label += L" · 假定印刷 ICC";
+    vector<Sample> row(w);
+    Bytes line(pitch);
+    for (int y = 0; y < h; y++) {
+        for (auto& v : row) {
+            v = {};
+            v.alpha = 1;
+        }
+        for (int c = 0; c < base + int(alpha); c++) {
+            int j = c * h + y;
+            f.go(offset[j]);
+            if (comp)
+                readPackBits(f, line, lengths[j]);
+            else
+                f.get(line.data(), pitch);
+            for (int x = 0; x < w; x++) {
+                float v;
+                if (bits == 8)
+                    v = line[x] / 255.f;
+                else if (bits == 16)
+                    v = (int(line[x * 2]) * 256 + line[x * 2 + 1]) / 65535.f;
+                else {
+                    unsigned raw;
+                    memcpy(&raw, &line[x * 4], 4);
+                    raw = _byteswap_ulong(raw);
+                    memcpy(&v, &raw, 4);
+                }
+                if (c == base)
+                    row[x].alpha = v;
+                else
+                    row[x].c[c] = ink ? 1 - v : v;
+            }
+        }
+        for (auto& v : row)
+            validateSample(v);
+        s->append(y, row.data());
+    }
+    compatibility = true;
+    return fromSource(s);
+}
+} // namespace studio

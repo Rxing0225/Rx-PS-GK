@@ -1,0 +1,5 @@
+RAW 4284x2844 ms=4750
+linear green low=-0.240116 high=1.146337
+LibRaw full mosaic / linear RGB / display PASS peakWS=48844800 peakCommit=37982208
+WS limit 1 private limit 1
+PASS

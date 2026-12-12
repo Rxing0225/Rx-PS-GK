@@ -67,6 +67,12 @@ enum Id {
     FONTSIZE,
     FONTNAME,
     BOLD,
+    EDITTYPE,
+    STAMPVISIBLE,
+    LOADALPHA,
+    APPLYMASK,
+    CENTERLAYER,
+    RASTERIZE,
     ALPHA = 200,
     SV,
     HUE,
@@ -91,7 +97,29 @@ enum UiCommand {
     SLIDE_POWER,
     SLIDE_HARD,
     OPACITYVAL,
-    DRAGROW
+    DRAGROW,
+    COPYFX,
+    MAKEOBJ,
+    GRADEOBJ,
+    REPLACEOBJ,
+    RESETOBJ,
+    INKS,
+    COPYRASTER,
+    PLACESTUDIO,
+    COLORSET,
+    PROOFSET,
+    PROOFTOGGLE,
+    ASSIGNICC,
+    MASTEROUT,
+    PSDEXPORT,
+    OBJINFO,
+    EXDOWN,
+    EXUP,
+    PRESERVE,
+    SEPARATE,
+    PROOFRASTER,
+    POPADJUST,
+    NATIVEFILL
 };
 Box modeAnchor;
 int movingLayer = -1, overLayer = -1, startRowY = 0;
@@ -717,6 +745,26 @@ struct TransformFrame {
         DeleteObject(pen);
     }
 } xf;
+// Estimate the distinct occupied source blocks in a typical visible scanline.
+int moveStripWidth(Box z) {
+    if (z.w <= T || drag != TOOL + MOVE)
+        return z.w;
+    int columns = min((doc.w + T - 1) / T, 1 + int(ceil(z.w / zoom / T)));
+    int demand = 0;
+    for (auto& l : doc.layers) {
+        if (!l.visible || !l.opacity)
+            continue;
+        for (auto* im : {&l.img, &l.mask}) {
+            if (!im->w)
+                continue;
+            int count = 0;
+            for (auto& entry : im->data)
+                count += !!entry;
+            demand += min(columns, (count + im->ny - 1) / im->ny);
+        }
+    }
+    return demand > CACHE ? T : z.w;
+}
 void drawCanvas() {
     auto viewport = dev(view);
     Box bounds{ox, oy, max(1, sx(doc.w) - ox), max(1, sy(doc.h) - oy)};
@@ -725,69 +773,102 @@ void drawCanvas() {
         return;
     int n = max(4, S(9));
     bool moving = drag == TOOL + MOVE;
+    if (studio::proofRaster.version && studio::proofRaster.version != doc.id)
+        studio::proofRaster.off();
+    bool precise = !moving && studio::proofRaster.current();
+    auto screenSample = [&](int u, int v) {
+        return precise ? studio::proofRaster.im.get(u, v) : sample(u, v);
+    };
     auto az = doc.sel.box(doc.area());
     double cx = az.x + az.w * .5, cy = az.y + az.h * .5;
     GdiFlush();
-    for (int y = z.y; y < z.bottom(); y++) {
-        int j = clamp(iy(y), 0, doc.h - 1);
-        P* row = band.ptr + (y - topY) * pw;
-        for (int x = z.x; x < z.right(); x++) {
-            int i = clamp(ix(x), 0, doc.w - 1);
-            P p;
-            if (moving) {
-                p = 0;
-                double ux = (i + .5 - cx - xf.dx) / xf.scale, uy = (j + .5 - cy - xf.dy) / xf.scale;
-                int tx = int(floor(cx + ux * xf.co + uy * xf.si)),
-                    ty = int(floor(cy + uy * xf.co - ux * xf.si));
-                for (int k = 0; k < int(doc.layers.size()); k++) {
-                    auto& l = doc.layers[k];
-                    if (!l.visible)
-                        continue;
-                    P q = l.pixel(i, j);
-                    if (k == doc.cur) {
-                        if (doc.masking) {
+    int step = moveStripWidth(z);
+    const bool normalStack = moving && !doc.sel.active() && !doc.masking &&
+                             all_of(doc.layers.begin(), doc.layers.end(), [](const Layer& l) {
+                                 return !l.visible || (!l.mask.w && l.opacity == 255 && l.mode == 0);
+                             });
+    for (int strip = z.x; strip < z.right(); strip += step) {
+        int stop = min(strip + step, z.right());
+        for (int y = z.y; y < z.bottom(); y++) {
+            int j = clamp(iy(y), 0, doc.h - 1);
+            P* row = band.ptr + (y - topY) * pw;
+            for (int x = strip; x < stop; x++) {
+                int i = clamp(ix(x), 0, doc.w - 1);
+                P p;
+                if (moving) {
+                    p = 0;
+                    double ux = (i + .5 - cx - xf.dx) / xf.scale, uy = (j + .5 - cy - xf.dy) / xf.scale;
+                    int tx = int(floor(cx + ux * xf.co + uy * xf.si)),
+                        ty = int(floor(cy + uy * xf.co - ux * xf.si));
+                    // An opaque normal pixel completely hides everything below it.
+                    // If we encounter translucency, retain bottom-up integer rounding.
+                    int last = int(doc.layers.size()) - 1;
+                    if (normalStack) {
+                        for (; last >= 0; --last) {
+                            auto& l = doc.layers[last];
+                            if (!l.visible)
+                                continue;
+                            P q = last == doc.cur ? l.img.get(tx, ty) : l.img.get(i, j);
+                            if (!a(q))
+                                continue;
+                            if (a(q) == 255) {
+                                p = q;
+                                last = -1;
+                            }
+                            break;
+                        }
+                    }
+                    for (int k = 0; k <= last; k++) {
+                        auto& l = doc.layers[k];
+                        if (!l.visible || !l.opacity)
+                            continue;
+                        if (k != doc.cur)
+                            p = l.composite(p, i, j);
+                        else if (doc.masking) {
                             int val = doc.sel.has(tx, ty) && doc.area().inside(tx, ty)
                                           ? lum(l.mask.get(tx, ty))
                                       : doc.sel.has(i, j) ? 255
                                                           : lum(l.mask.get(i, j));
-                            P orig = l.img.get(i, j);
-                            q = alpha(orig, mul(a(orig), val));
-                        } else {
-                            if (doc.sel.has(i, j))
-                                q = 0;
+                            p = over(p, l.img.get(i, j), mul(l.opacity, val), l.mode);
+                        } else if (!doc.sel.active())
+                            p = l.composite(p, tx, ty);
+                        else {
+                            P q = doc.sel.has(i, j) ? 0 : l.img.get(i, j);
                             if (doc.sel.has(tx, ty))
-                                q = over(q, l.pixel(tx, ty));
+                                q = over(q, l.img.get(tx, ty));
+                            p = over(p, q, l.coverage(i, j), l.mode);
                         }
                     }
-                    p = over(p, q, l.opacity, l.mode);
+                } else if (zoom < 1.8 && abs(zoom - 1.) > .001) {
+                    double xx = (x - ox + .5) / zoom - .5, yy = (y - oy + .5) / zoom - .5;
+                    double delta = zoom < .5 ? .25 / zoom : .5;
+                    int x0 = clamp(int(floor(xx + .5 - delta)), 0, doc.w - 1),
+                        y0 = clamp(int(floor(yy + .5 - delta)), 0, doc.h - 1);
+                    int x1 = clamp(int(floor(xx + .5 + delta)), 0, doc.w - 1),
+                        y1 = clamp(int(floor(yy + .5 + delta)), 0, doc.h - 1);
+                    int kx = zoom < .5 ? 128 : rnd(255 * (xx - floor(xx))),
+                        ky = zoom < .5 ? 128 : rnd(255 * (yy - floor(yy)));
+                    auto at = [&](int u, int v) {
+                        P t = screenSample(u, v);
+                        return a(t) == 255 ? t : over(checker(x - ox, y - oy, n), t);
+                    };
+                    p = mix(mix(at(x0, y0), at(x1, y0), kx), mix(at(x0, y1), at(x1, y1), kx), ky);
+                } else
+                    p = screenSample(i, j);
+                if (a(p) != 255)
+                    p = over(checker(x - ox, y - oy, n), p);
+                if (grid && zoom >= 7 && ((x - ox) == rnd(i * zoom) || (y - oy) == rnd(j * zoom)))
+                    p = mix(p, 0xff717887, 126);
+                row[x] = p;
+                if (doc.sel.active() && doc.sel.has(i, j)) {
+                    int d = max(1, int(1. / zoom));
+                    if ((x == sx(i) || zoom < 1) && (!doc.sel.has(i - d, j) || !doc.sel.has(i + d, j)) ||
+                        (y == sy(j) || zoom < 1) && (!doc.sel.has(i, j - d) || !doc.sel.has(i, j + d)))
+                        row[x] = ((x + y) / S(5)) % 2 ? 0xff111111 : ~0u;
                 }
-            } else if (zoom < 1.8 && abs(zoom - 1.) > .001) {
-                double xx = (x - ox + .5) / zoom - .5, yy = (y - oy + .5) / zoom - .5;
-                double delta = zoom < .5 ? .25 / zoom : .5;
-                int x0 = clamp(int(floor(xx + .5 - delta)), 0, doc.w - 1),
-                    y0 = clamp(int(floor(yy + .5 - delta)), 0, doc.h - 1);
-                int x1 = clamp(int(floor(xx + .5 + delta)), 0, doc.w - 1),
-                    y1 = clamp(int(floor(yy + .5 + delta)), 0, doc.h - 1);
-                int kx = zoom < .5 ? 128 : rnd(255 * (xx - floor(xx))),
-                    ky = zoom < .5 ? 128 : rnd(255 * (yy - floor(yy)));
-                auto at = [&](int u, int v) {
-                    P t = sample(u, v);
-                    return a(t) == 255 ? t : over(checker(x - ox, y - oy, n), t);
-                };
-                p = mix(mix(at(x0, y0), at(x1, y0), kx), mix(at(x0, y1), at(x1, y1), kx), ky);
-            } else
-                p = sample(i, j);
-            if (a(p) != 255)
-                p = over(checker(x - ox, y - oy, n), p);
-            if (grid && zoom >= 7 && ((x - ox) == rnd(i * zoom) || (y - oy) == rnd(j * zoom)))
-                p = mix(p, 0xff717887, 126);
-            row[x] = p;
-            if (doc.sel.active() && doc.sel.has(i, j)) {
-                int d = max(1, int(1. / zoom));
-                if ((x == sx(i) || zoom < 1) && (!doc.sel.has(i - d, j) || !doc.sel.has(i + d, j)) ||
-                    (y == sy(j) || zoom < 1) && (!doc.sel.has(i, j - d) || !doc.sel.has(i, j + d)))
-                    row[x] = ((x + y) / S(5)) % 2 ? 0xff111111 : ~0u;
             }
+            if (!precise)
+                studio::displaySpan(row + strip, stop - strip);
         }
     }
     int dsave = SaveDC(dc);
@@ -876,7 +957,7 @@ struct Thumbnail {
     int w = 0, h = 0;
     vector<P> pixels;
     void update(const Grid& im, int iw, int ih) {
-        if (iw == w && ih == h && (doc.id == revision || pending))
+        if (iw == w && ih == h && (im.key() == revision || pending))
             return;
         w = iw;
         h = ih;
@@ -902,7 +983,7 @@ struct Thumbnail {
                 int avg = sa / (factor * factor);
                 pixels[y * w + x] = sa ? rgb(sr / sa, sg / sa, sb / sa, (avg * 2 + maxAlpha) / 3) : 0;
             }
-        revision = pending ? 0 : doc.id;
+        revision = pending ? 0 : im.key();
     }
 } mini[80];
 void thumb(const Grid& im, Box box, bool selected, int index) {
@@ -926,15 +1007,15 @@ void thumb(const Grid& im, Box box, bool selected, int index) {
         }
 }
 int visibleRows = 0;
-enum { PARAM = 810, PARAMNUM = 814, APPLY = 820, CANCELFX, COMPARE, RESETFX };
+enum { CURVEPOINT = 840, PARAM = 810, PARAMNUM = 814, APPLY = 820, CANCELFX, COMPARE, RESETFX };
 void adjustmentPanel() {
     int x = side + 18, w = W - side - 48;
     label({x, 128, w, 35}, effectNames[adjustment], TXT, 0, logoFont);
     label({x, 165, w, 25}, Str(doc.masking ? L"蒙版    /    " : L"图层    /    ") + doc.layer().name,
           MUTED, 0, smallFont);
     int y = 202;
-    if (adjustment == CURVES && H >= 794) {
-        int n = min(168, w - 10);
+    if (adjustment == CURVES && H >= 660) {
+        int n = min({168, w - 10, H - 572});
         rr({x, y, w, n}, BACK);
         int l = x + (w - n) / 2;
         for (int k = 0; k < 5; k++) {
@@ -943,8 +1024,15 @@ void adjustmentPanel() {
         }
         for (int i = 0; i <= 255; i++)
             rect({l + i * n / 255, y + n - lut[0][i] * n / 255, 2, 2}, ACC);
-        for (int j = 0; j < 3; j++)
-            rr({l + (j + 1) * n / 4 - 4, y + n - params[j].value * n / 255 - 4, 9, 9}, TXT, 5);
+        for (int j = 0; j < 3; j++) {
+            int cx = l + (j + 1) * n / 4;
+            int cy = y + n - params[j].value * n / 255;
+            int id = CURVEPOINT + j;
+            bool active = hover == id || drag == id;
+            rr({cx - 6, cy - 6, 13, 13}, PANEL, 7);
+            rr({cx - 4, cy - 4, 9, 9}, active ? ACC : TXT, 5);
+            hit(id, {cx - 11, y - 6, 23, n + 13}, L"上下拖动调节亮度");
+        }
         y += n + 16;
     }
     for (int i = 0; i < int(params.size()); i++) {
@@ -963,7 +1051,8 @@ void adjustmentPanel() {
     rr(z, ACC);
     label(z, L"应用", ONACC, 1, headFont);
     hit(APPLY, z);
-    label({x, y + 44, w, 26}, L"Enter 应用      Esc 取消", MUTED, 1, smallFont);
+    if (y + 70 <= H - 48)
+        label({x, y + 44, w, 26}, L"Ctrl+Enter 应用到副本", MUTED, 1, smallFont);
 }
 #include "panels.h"
 void paint(HDC dest, RECT rc) {
@@ -973,18 +1062,52 @@ void paint(HDC dest, RECT rc) {
     int bh = min(512, max(64, 1200000 / pw));
     band.make(pw, bh);
     dc = band.dc;
-    controls.clear();
-    collecting = true;
+    auto v = dev(view);
+    bool canvasOnly = !tipVisible && !controls.empty() && rc.left >= v.x && rc.right <= v.right() &&
+                      rc.top >= v.y && rc.bottom <= v.bottom();
+    if (!canvasOnly)
+        controls.clear();
+    collecting = !canvasOnly;
     for (topY = rc.top; topY < rc.bottom; topY += bh) {
         bottomY = min(int(rc.bottom), topY + bh);
         rawRect(0, topY, pw, bottomY - topY, BACK);
         drawCanvas();
         xf.draw();
-        toolbar();
-        dock();
-        status();
-        tooltip();
+        if (!canvasOnly) {
+            toolbar();
+            dock();
+            status();
+            tooltip();
+        }
         collecting = false;
         BitBlt(dest, rc.left, topY, rc.right - rc.left, bottomY - topY, dc, rc.left, 0, SRCCOPY);
     }
 }
+
+// Disjoint damage (e.g. title, active thumbnail and canvas) should not force a full repaint.
+// Fall back to BeginPaint's bounding rectangle if the region is complex or unavailable.
+struct PaintDamage {
+    struct Region {
+        RGNDATAHEADER header;
+        RECT rects[20];
+    } data{};
+    DWORD count = 0;
+    explicit PaintDamage(HWND hwnd) {
+        HRGN region = CreateRectRgn(0, 0, 0, 0);
+        if (!region)
+            return;
+        if (GetUpdateRgn(hwnd, region, FALSE) == COMPLEXREGION &&
+            GetRegionData(region, sizeof(data), reinterpret_cast<RGNDATA*>(&data)) != 0 &&
+            data.header.nCount <= size(data.rects))
+            count = data.header.nCount;
+        DeleteObject(region);
+    }
+    void draw(HDC dst, RECT fallback) const {
+        if (!count || tipVisible) {
+            paint(dst, fallback);
+            return;
+        }
+        for (DWORD i = 0; i < count; ++i)
+            paint(dst, data.rects[i]);
+    }
+};

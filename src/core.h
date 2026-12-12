@@ -267,7 +267,37 @@ struct Block {
         return slot->px;
     }
 };
+struct TypeSpec {
+    Str content, face;
+    int x, y, size;
+    bool bold;
+    P ink;
+};
+shared_ptr<const TypeSpec> translatedType(const shared_ptr<const TypeSpec>& old, int dx, int dy) {
+    if (!old)
+        return {};
+    auto spec = make_shared<TypeSpec>(*old);
+    spec->x += dx;
+    spec->y += dy;
+    if (spec->x < -65536 || spec->x > 65536 || spec->y < -65536 || spec->y > 65536)
+        return {};
+    return spec;
+}
+uint64_t nextRasterKey = 0;
+namespace studio {
+struct Object;
+struct Output;
+} // namespace studio
 struct Grid {
+    shared_ptr<const studio::Object> obj;
+    // Copies share a read-only text recipe and thumbnail until their first pixel write.
+    shared_ptr<const TypeSpec> type;
+    mutable uint64_t rasterKey = 0;
+    uint64_t key() const {
+        if (!rasterKey)
+            rasterKey = ++nextRasterKey;
+        return rasterKey;
+    }
     int w = 0, h = 0, nx = 0, ny = 0;
     P base = 0;
     vector<shared_ptr<Block>> data;
@@ -282,6 +312,10 @@ struct Grid {
         return q ? q->access() : nullptr;
     }
     P* write(int i) {
+        check(!obj, L"智能对象保留原始数据。请在新图层绘制，或通过「图层」创建像素副本。");
+        rasterKey = 0;
+        if (type)
+            type.reset();
         auto& q = data[i];
         if (!q || q.use_count() != 1) {
             auto t = make_shared<Block>();
@@ -350,12 +384,16 @@ struct Layer {
     int opacity = 255, mode = 0;
     Layer() = default;
     Layer(Str n, int w, int h, P p = 0) : name(move(n)), img(w, h, p) {}
+    // Match PSD export: combine mask and opacity once, then apply source alpha.
+    int coverage(int x, int y) const { return mask.w ? mul(opacity, lum(mask.get(x, y))) : opacity; }
+    P composite(P under, int x, int y) const { return over(under, img.get(x, y), coverage(x, y), mode); }
     P pixel(int x, int y) const {
         P p = img.get(x, y);
         return mask.w ? alpha(p, mul(a(p), lum(mask.get(x, y)))) : p;
     }
 };
 struct Doc {
+    shared_ptr<const studio::Output> output;
     int w = 0, h = 0, cur = 0;
     vector<Layer> layers;
     Selection sel;
@@ -381,7 +419,7 @@ struct Doc {
         P p = 0;
         for (auto& l : layers)
             if (l.visible)
-                p = over(p, l.pixel(x, y), l.opacity, l.mode);
+                p = l.composite(p, x, y);
         return p;
     }
 } doc;
@@ -500,6 +538,25 @@ void rollback() {
         resetFlat();
     }
 }
+// Keep valid composite tiles only if all potentially contributing inputs match.
+void reuseComposite(const Doc& prev) {
+    if (prev.w != doc.w || prev.h != doc.h || prev.layers.size() != doc.layers.size()) {
+        resetFlat();
+        return;
+    }
+    for (size_t j = 0; j < doc.layers.size(); ++j) {
+        auto& l = doc.layers[j];
+        auto& old = prev.layers[j];
+        if (l.visible != old.visible || l.opacity != old.opacity || l.mode != old.mode ||
+            l.img.base != old.img.base || l.mask.w != old.mask.w || l.mask.base != old.mask.base) {
+            fill(valid.begin(), valid.end(), 0);
+            return;
+        }
+        for (size_t k = 0; k < valid.size(); ++k)
+            if (l.img.data[k] != old.img.data[k] || (l.mask.w && l.mask.data[k] != old.mask.data[k]))
+                valid[k] = 0;
+    }
+}
 void undo(bool forward = false) {
     if (pending) {
         rollback();
@@ -512,7 +569,7 @@ void undo(bool forward = false) {
     to.push_back({move(doc), move(from.back().name)});
     doc = move(from.back().doc);
     from.pop_back();
-    resetFlat();
+    reuseComposite(to.back().doc);
 }
 void install(Doc d, Str path = L"", bool isProject = false) {
     past.clear();
@@ -524,11 +581,11 @@ void install(Doc d, Str path = L"", bool isProject = false) {
     saved = doc.id = ++serial;
     resetFlat();
 }
-uint64_t ws = 0, peakWS = 0, priv = 0, peakPriv = 0;
+uint64_t workingSet = 0, peakWS = 0, priv = 0, peakPriv = 0;
 void memory() {
     PROCESS_MEMORY_COUNTERS_EX q{sizeof(q)};
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PPROCESS_MEMORY_COUNTERS)&q, sizeof(q))) {
-        ws = q.WorkingSetSize;
+        workingSet = q.WorkingSetSize;
         peakWS = q.PeakWorkingSetSize;
         priv = q.PrivateUsage;
         peakPriv = q.PeakPagefileUsage;

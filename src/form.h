@@ -247,11 +247,34 @@ Str pathDialog(int kind) {
     of.nMaxFile = 4096;
     of.nFilterIndex = 1;
     of.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT | OFN_EXPLORER;
+    if (kind >= 3) {
+        of.Flags |= OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
+        of.lpstrTitle = kind == 3   ? L"保存可编辑工程"
+                        : kind == 6 ? L"导出 8 位 PSD 副本"
+                                    : L"导出高精度母版";
+        of.lpstrFilter = kind == 3   ? L"智能分层工程\0*.rxp\0"
+                         : kind == 4 ? L"TIFF 母版\0*.tif;*.tiff\0"
+                         : kind == 5 ? L"16 位 PNG\0*.png\0"
+                                     : L"分层 PSD\0*.psd\0";
+        of.lpstrDefExt = kind == 3 ? L"rxp" : kind == 4 ? L"tif" : kind == 5 ? L"png" : L"psd";
+        Str name = origin.empty() ? L"未命名" : stem(origin);
+        if (kind != 3)
+            name += L" - 输出";
+        wcsncpy_s(file, name.c_str(), _TRUNCATE);
+        if (!GetSaveFileNameW(&of))
+            return L"";
+        check(ext(file) == Str(L".") + of.lpstrDefExt || (kind == 4 && ext(file) == L".tiff"),
+              L"请使用所选格式的扩展名。");
+        return file;
+    }
     if (!kind) {
         of.Flags |= OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
         of.lpstrTitle = L"打开图像";
         of.lpstrFilter =
-            L"图像与工程\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.psd;*.webp\0所有文件\0*.*\0";
+            L"图像与工程\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.psd;*.webp;*.rxp;*.dng;*.nef;*."
+            L"nrw;*.cr2;*.cr3;*.arw;*.rw2;*.orf;*.raf;*.pef;*.srw;*.raw;*.3fr;*.iiq;*.rwl\0相机 "
+            L"RAW\0*.dng;*.nef;*.nrw;*.cr2;*.cr3;*.arw;*.rw2;*.orf;*.raf;*.pef;*.srw;*.raw;*.3fr;*.iiq;*"
+            L".rwl\0所有文件\0*.*\0";
         if (!GetOpenFileNameW(&of))
             return L"";
     } else {

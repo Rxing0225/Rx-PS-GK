@@ -9,3 +9,6 @@
 *.zip
 Thumbs.db
 Desktop.ini
+!third_party/upstream/*.zip
+__pycache__/
+*.pyc

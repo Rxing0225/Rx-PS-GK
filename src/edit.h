@@ -106,7 +106,24 @@ void reshape(int w, int h, int action, int dx = 0, int dy = 0) {
         im = move(out);
     };
     for (auto& l : doc.layers) {
-        apply(l.img, false);
+        if (l.img.obj) {
+            using A = studio::Affine;
+            A matrix;
+            if (!action)
+                matrix = A::shift(dx, dy);
+            if (action == 1)
+                matrix = {double(w) / doc.w, 0, 0, double(h) / doc.h, 0, 0};
+            if (action == 2)
+                matrix = {0, -1, 1, 0, double(w), 0};
+            if (action == 3)
+                matrix = {0, 1, -1, 0, 0, double(h)};
+            if (action == 4)
+                matrix = {-1, 0, 0, 1, double(w), 0};
+            if (action == 5)
+                matrix = {1, 0, 0, -1, 0, double(h)};
+            l.img = studio::reframe(l.img, matrix, w, h);
+        } else
+            apply(l.img, false);
         if (l.mask.w)
             apply(l.mask, true);
     }
@@ -115,7 +132,63 @@ void reshape(int w, int h, int action, int dx = 0, int dy = 0) {
     doc.sel = {};
     commit();
 }
+// Only unmasked, transparent-base layers with no selection can be translated this way.
+bool canTranslate() {
+    return !doc.masking && !doc.layer().mask.w && !doc.sel.active() && !doc.target().base &&
+           !doc.target().obj;
+}
+Box translatePixels(int dx, int dy) {
+    doc.editable();
+    check(canTranslate(), L"当前内容需使用完整变换。");
+    beginEdit(L"变换");
+    auto& src = doc.target();
+    Grid out(src.w, src.h);
+    int left = src.w, top = src.h, right = 0, bottom = 0;
+    for (int k = 0; k < int(src.data.size()); ++k) {
+        const P* ptr = src.read(k);
+        if (!ptr)
+            continue;
+        struct Pin {
+            Slot* s;
+            explicit Pin(Slot* slot) : s(slot) { s->pinned = true; }
+            ~Pin() { s->pinned = false; }
+        } pin(src.data[k]->slot);
+        int x0 = k % src.nx * T, y0 = k / src.nx * T;
+        Box old = Box{x0, y0, T, T}.cut(src.area());
+        Box next{x0 + dx, y0 + dy, old.w, old.h};
+        left = min(left, min(x0, next.x));
+        top = min(top, min(y0, next.y));
+        right = max(right, max(old.right(), next.right()));
+        bottom = max(bottom, max(old.bottom(), next.bottom()));
+        invalidate(old);
+        invalidate(next);
+        Box z = next.cut(out.area());
+        for (int y = z.y; !z.empty() && y < z.bottom(); ++y)
+            for (int x = z.x; x < z.right();) {
+                int len = min(T - x % T, z.right() - x);
+                const P* row = ptr + Grid::off(x - dx, y - dy);
+                P* dest = nullptr;
+                for (int i = 0; i < len; ++i) {
+                    // over(0, q) in the general transform clears RGB for zero alpha.
+                    if (!a(row[i]))
+                        continue;
+                    if (!dest)
+                        dest = out.write(out.idx(x, y)) + Grid::off(x, y);
+                    dest[i] = row[i];
+                }
+                x += len;
+            }
+    }
+    out.type = translatedType(src.type, dx, dy);
+    src = move(out);
+    commit(false);
+    return Box{left, top, right - left, bottom - top}.cut(doc.area());
+}
 void transformPixels(double sx, double sy, double deg, double dx = 0, double dy = 0) {
+    if (sx == 1 && sy == 1 && deg == 0 && dx == floor(dx) && dy == floor(dy) && canTranslate()) {
+        translatePixels(int(dx), int(dy));
+        return;
+    }
     doc.editable();
     check(sx >= .01 && sx <= 100 && sy >= .01 && sy <= 100, L"缩放请输入 1 到 10000 之间的百分比。");
     beginEdit(L"变换");
@@ -136,7 +209,16 @@ void transformPixels(double sx, double sy, double deg, double dx = 0, double dy 
         });
         im = move(out);
     };
-    apply(doc.target(), doc.masking);
+    auto recipe = doc.target().type;
+    if (doc.target().obj) {
+        check(!doc.sel.active(), L"智能对象只能整体变换。请先取消选区。");
+        auto matrix = studio::Affine::around(sx, sy, t, cx, cy, dx, dy);
+        doc.target() = studio::reframe(doc.target(), matrix, doc.w, doc.h);
+    } else
+        apply(doc.target(), doc.masking);
+    if (recipe && !doc.sel.active() && !doc.masking && sx == 1 && sy == 1 && deg == 0 &&
+        floor(dx) == dx && floor(dy) == dy)
+        doc.target().type = translatedType(recipe, int(dx), int(dy));
     if (!doc.masking && doc.layer().mask.w && !doc.sel.active())
         apply(doc.layer().mask, true);
     doc.sel = {};
@@ -167,15 +249,84 @@ void mergeDown() {
     check(!d.locked && d.visible, L"请先显示并解锁下方图层。");
     beginEdit(L"向下合并");
     Grid out(doc.w, doc.h);
-    out.each(out.area(), [&](int x, int y, P& p) {
-        p = over(over(0, d.pixel(x, y), d.opacity), l.pixel(x, y), l.opacity, l.mode);
-    });
+    if (l.img.obj || d.img.obj) {
+        Doc pair;
+        pair.w = doc.w;
+        pair.h = doc.h;
+        pair.layers = {d, l};
+        auto opt = studio::outputOf(doc);
+        opt.bits = 32;
+        auto src = studio::mergedSource(pair, opt, L"合并结果");
+        out = studio::preview(studio::Object{src}, doc.w, doc.h);
+    } else
+        out.each(out.area(), [&](int x, int y, P& p) { p = l.composite(d.composite(0, x, y), x, y); });
     d.img = move(out);
     d.mask = {};
     d.opacity = 255;
     d.mode = 0;
     doc.layers.erase(doc.layers.begin() + doc.cur);
     doc.select(doc.cur - 1);
+    commit();
+}
+// Binary selection, consistent with the existing selection and painting model.
+void loadAlpha(const Grid& im, bool mask = false) {
+    Selection next{{}, Grid(im.w, im.h)};
+    int left = im.w, top = im.h, right = -1, bottom = -1;
+    for (int k = 0; k < int(im.data.size()); ++k) {
+        if (!im.data[k] && !(mask ? lum(im.base) : a(im.base)))
+            continue;
+        int x0 = k % im.nx * T, y0 = k / im.nx * T;
+        for (int y = y0; y < min(y0 + T, im.h); ++y)
+            for (int x = x0; x < min(x0 + T, im.w); ++x) {
+                P c = im.get(x, y);
+                if (!(mask ? lum(c) : a(c)))
+                    continue;
+                next.mask.put(x, y, 1);
+                left = min(left, x);
+                right = max(right, x);
+                top = min(top, y);
+                bottom = max(bottom, y);
+            }
+    }
+    check(right >= left, L"该图层没有可选的内容，原选区已保留。");
+    next.bounds = between(left, top, right, bottom);
+    doc.sel = move(next);
+}
+void stampVisible() {
+    check(doc.layers.size() < 40, L"最多支持 40 个图层。");
+    bake();
+    Layer result(L"盖印可见图层", doc.w, doc.h);
+    if (studio::special(doc)) {
+        auto opt = studio::outputOf(doc);
+        opt.bits = 32;
+        result.img =
+            studio::preview(studio::Object{studio::mergedSource(doc, opt, result.name)}, doc.w, doc.h);
+    } else
+        result.img = flat;
+    beginEdit(L"盖印可见图层");
+    doc.select(int(doc.layers.size()) - 1);
+    doc.add(move(result));
+    commit();
+}
+void applyLayerMask() {
+    doc.editable();
+    auto& l = doc.layer();
+    check(l.mask.w != 0, L"当前图层没有蒙版。");
+    beginEdit(L"应用图层蒙版");
+    // Preserve coverage including the existing opacity, then restore full layer opacity.
+    if (l.img.obj) {
+        Doc d;
+        d.w = doc.w;
+        d.h = doc.h;
+        d.layers = {l};
+        auto opt = studio::outputOf(doc);
+        opt.bits = 32;
+        l.img = studio::preview(studio::Object{studio::mergedSource(d, opt, l.name)}, doc.w, doc.h);
+    } else
+        l.img.each(doc.area(), [&](int x, int y, P& p) { p = alpha(p, mul(a(p), l.coverage(x, y))); });
+    l.opacity = 255;
+    l.mask = {};
+    doc.masking = false;
     commit();
 }
 void inverseSelection() {
@@ -350,24 +501,6 @@ void shape(int x, int y, int xx, int yy) {
     });
     commit();
 }
-enum Effect {
-    LIGHT,
-    HSL,
-    LEVEL,
-    GREY,
-    NEG,
-    SEPIA,
-    THRESH,
-    BLUR,
-    SHARP,
-    EDGE,
-    EMBOSS,
-    MOSAIC,
-    NOISE,
-    POSTER,
-    BALANCE,
-    CURVES
-};
 const wchar_t* effectNames[] = {L"亮度 / 对比度", L"色相 / 饱和度", L"色阶",     L"黑白",
                                 L"反相",          L"复古色调",      L"阈值",     L"模糊",
                                 L"锐化",          L"查找边缘",      L"浮雕",     L"马赛克",
@@ -427,6 +560,7 @@ P previewPixel(P p) {
 }
 void startPreview(int id) {
     doc.editable();
+    check(!doc.target().obj || !doc.sel.active(), L"请先取消选区。局部显影可使用智能副本和蒙版。");
     adjustment = id;
     switch (id) {
     case LIGHT:
@@ -460,21 +594,49 @@ void startPreview(int id) {
     rebuildLut();
     invalidate(doc.area());
 }
-void endPreview(bool apply) {
+void endPreview(bool apply, bool duplicate = false) {
+    if (apply && duplicate)
+        check(doc.layers.size() < 40, L"图层已满。仍可按 Enter 应用到原图层。");
     previewActive = false;
     previewBefore = false;
     invalidate(doc.area());
     if (apply) {
         beginEdit(effectNames[adjustment]);
-        doc.target().each(doc.sel.box(doc.area()), [](int x, int y, P& p) {
-            if (doc.sel.has(x, y))
-                p = previewPixel(p);
-        });
+        if (duplicate) {
+            // Replace the source in the visible stack to avoid blending translucent pixels twice.
+            auto copy = doc.layer();
+            bool mask = doc.masking;
+            copy.name = copy.name.substr(0, 90) + L" · " + effectNames[adjustment];
+            doc.layer().visible = false;
+            doc.add(move(copy));
+            doc.masking = mask;
+        }
+        if (doc.target().obj) {
+            auto o = *doc.target().obj;
+            check(o.adjustments.size() < 32, L"智能调整已满，最多 32 个。");
+            o.adjustments.push_back({adjustment, params[0].value,
+                                     params.size() > 1 ? params[1].value : 0,
+                                     params.size() > 2 ? params[2].value : 0});
+            doc.target() = studio::preview(move(o), doc.w, doc.h);
+        } else
+            doc.target().each(doc.sel.box(doc.area()), [](int x, int y, P& p) {
+                if (doc.sel.has(x, y))
+                    p = previewPixel(p);
+            });
         commit();
     }
 }
 void effect(int id, int u = 0, int v = 0, int w = 0) {
     doc.editable();
+    if (doc.target().obj && (id == NEG || id == GREY || id == SEPIA)) {
+        check(!doc.sel.active(), L"请先取消选区。局部调整可使用智能副本和蒙版。");
+        auto o = *doc.target().obj;
+        check(o.adjustments.size() < 32, L"智能调整已满，最多 32 个。");
+        o.adjustments.push_back({id});
+        studio::replaceObject(move(o), effectNames[id]);
+        return;
+    }
+    check(!doc.target().obj, L"请先创建像素副本，保留智能对象。");
     beginEdit(effectNames[id]);
     auto& im = doc.target();
     Grid old = im;
@@ -483,28 +645,43 @@ void effect(int id, int u = 0, int v = 0, int w = 0) {
     unsigned seed = 732;
     if (id == BLUR) {
         int radius = clamp(u, 1, 60);
+        struct Sum {
+            int red, green, blue, aa;
+            void add(P p, int sign) {
+                int weight = sign * a(p);
+                red += r(p) * weight;
+                green += g(p) * weight;
+                blue += b(p) * weight;
+                aa += weight;
+            }
+        };
         for (int pass = 0; pass < 2; pass++) {
-            Grid result = old;
+            // In pass two, preserve unselected pixels from the source, not the horizontal
+            // halo. For a full image there is no need to read back the destination at all.
+            Grid result = doc.sel.active() ? im : Grid(im.w, im.h, im.base);
             Box work = pass ? box : Box{box.x, box.y - radius, box.w, box.h + 2 * radius};
+            work = work.cut(doc.area());
+            // Grid::each is tile-major. Restart at tile boundaries and at the selection edge.
+            Sum sums[T];
             result.each(work, [&](int x, int y, P& p) {
-                if (pass && !doc.sel.has(x, y))
-                    return;
-                int red = 0, green = 0, blue = 0, aa = 0;
-                for (int k = -radius; k <= radius; k++) {
-                    P c = get(x + (!pass ? k : 0), y + (pass ? k : 0));
-                    red += r(c) * a(c);
-                    green += g(c) * a(c);
-                    blue += b(c) * a(c);
-                    aa += a(c);
+                int u = pass ? y : x;
+                auto& c = sums[(pass ? x : y) % T];
+                auto fetch = [&](int j) { return pass ? get(x, j) : get(j, y); };
+                if (u % T == 0 || u == (pass ? work.y : work.x)) {
+                    c = {};
+                    for (int j = u - radius; j <= u + radius; ++j)
+                        c.add(fetch(j), 1);
+                } else {
+                    c.add(fetch(u - radius - 1), -1);
+                    c.add(fetch(u + radius), 1);
                 }
-                p = aa ? rgb(red / aa, green / aa, blue / aa, aa / (radius * 2 + 1)) : 0;
+                if (!pass || doc.sel.has(x, y))
+                    p = c.aa ? rgb(c.red / c.aa, c.green / c.aa, c.blue / c.aa, c.aa / (radius * 2 + 1))
+                             : 0;
             });
             old = move(result);
         }
-        im.each(box, [&](int x, int y, P& p) {
-            if (doc.sel.has(x, y))
-                p = old.get(x, y);
-        });
+        im = move(old);
         commit();
         return;
     }

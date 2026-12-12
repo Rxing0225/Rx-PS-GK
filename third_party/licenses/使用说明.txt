@@ -1,0 +1,22 @@
+此版本采用以下组件。应用程序自身不依赖在线服务。
+
+LibRaw 0.22.3
+Copyright (C) LibRaw LLC 及其贡献者，详细版权见 COPYRIGHT。
+本构建选用 CDDL 1.0，许可全文见 LICENSE.CDDL。另保留上游附带的 LGPL 许可文本。
+随附 rawsrc.zip 是与编译版本对应的未修改源码，源码包中位于 third_party/upstream，便携包中位于第三方许可。
+来源 https://github.com/LibRaw/LibRaw/tree/0.22.3
+使用 MSVC 的 Makefile.msvc 构建静态 libraw_static.lib，COPT 采用 /EHsc /MT /I. /DWIN32 /O2 /W0 /nologo。
+
+Little CMS 2.20
+来源 https://github.com/mm2/Little-CMS/releases/tag/lcms2.20
+许可与署名详见 LittleCMS.txt。
+
+LibTIFF 4.7.1
+来源 https://download.osgeo.org/libtiff/tiff-4.7.1.tar.gz
+许可与署名详见 libtiff.md。
+
+zlib 1.3.2
+来源 https://github.com/madler/zlib/releases/tag/v1.3.2
+许可与署名详见 zlib.txt。
+
+程序使用用户自行选择的 ICC、输入图像内的配置或运行电脑上已有的印刷配置。未将电脑上的商业 ICC、相机 RAW 照片或个人素材打包。

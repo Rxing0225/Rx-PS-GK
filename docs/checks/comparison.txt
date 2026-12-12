@@ -1,0 +1,25 @@
+PASS precise  (256, 256, 3) uint16   min=0 max=65535
+PASS precise output ICC
+PASS hdr  (256, 256, 3) float32   min=-1.25 max=2.75
+PASS hdr output ICC
+PASS ink  (256, 256, 4) uint16   min=0 max=32767
+PASS ink output ICC
+PASS ink ICC byte equality
+PASS wide  (256, 256, 3) uint16   min=0 max=65535
+PASS wide output ICC
+PASS wide ICC byte equality
+PASS K +10 points, C M Y unchanged
+PASS CMYK JPEG vs Pillow 99.9th abs diff 0.0
+PASS PNG IHDR 16bit RGBA
+PASS PNG ICC
+PASS PNG RGBA exact 65536 distinct R values
+PASS Bayer DNG measured green sites max error = 8.9273644e-08
+PASS Minus 1 EV in linear light max error 9.2275441e-06
+PASS psd16 composite exact
+PASS psd32 composite exact
+PASS psdink composite exact
+PASS psdrle composite exact
+PASS Curve after RXP reopen: 52571 distinct red codes
+PASS Remove adjustment restores source
+PASS CMYK16 to RGB16 vs 8-bit reference, abs code difference mean=0.415 max=4.0
+PASS
