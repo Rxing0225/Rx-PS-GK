@@ -1,0 +1,255 @@
+#pragma once
+#include "edit.h"
+HWND win = nullptr;
+HINSTANCE inst = nullptr;
+Grid clip;
+DWORD clipSeq = 0;
+struct Clipboard {
+    bool opened;
+    Clipboard() : opened(OpenClipboard(win) != FALSE) {}
+    ~Clipboard() {
+        if (opened)
+            CloseClipboard();
+    }
+};
+bool copyImage(bool merged) {
+    if (merged)
+        bake();
+    clip = extract(merged ? flat : doc.target(), doc.sel);
+    clipSeq = GetClipboardSequenceNumber();
+    if (int64_t(clip.w) * clip.h > 3500000)
+        return false;
+    Clipboard cb;
+    if (!cb.opened)
+        return false;
+    HGLOBAL h =
+        GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPV5HEADER) + size_t(clip.w) * clip.h * 4);
+    if (!h)
+        return false;
+    auto head = (BITMAPV5HEADER*)GlobalLock(h);
+    if (!head) {
+        GlobalFree(h);
+        return false;
+    }
+    head->bV5Size = sizeof(*head);
+    head->bV5Width = clip.w;
+    head->bV5Height = clip.h;
+    head->bV5Planes = 1;
+    head->bV5BitCount = 32;
+    head->bV5Compression = BI_BITFIELDS;
+    head->bV5RedMask = 0xff0000;
+    head->bV5GreenMask = 0xff00;
+    head->bV5BlueMask = 255;
+    head->bV5AlphaMask = 0xff000000;
+    head->bV5CSType = LCS_sRGB;
+    for (int y = 0; y < clip.h; y++)
+        clip.row(y, (P*)(head + 1) + (clip.h - y - 1) * clip.w);
+    GlobalUnlock(h);
+    if (!EmptyClipboard() || !SetClipboardData(CF_DIBV5, h)) {
+        GlobalFree(h);
+        return false;
+    }
+    clipSeq = GetClipboardSequenceNumber();
+    return true;
+}
+Grid pasted() {
+    if (clip.w && GetClipboardSequenceNumber() == clipSeq)
+        return clip;
+    Clipboard cb;
+    check(cb.opened, L"剪贴板暂时无法访问。");
+    HANDLE h = GetClipboardData(CF_DIB);
+    if (!h)
+        h = GetClipboardData(CF_DIBV5);
+    check(h != nullptr, L"剪贴板中没有可用的位图。");
+    auto q = (BITMAPINFOHEADER*)GlobalLock(h);
+    check(q != nullptr, L"无法读取位图。");
+    struct Unlock {
+        HANDLE h;
+        ~Unlock() { GlobalUnlock(h); }
+    } lock{h};
+    auto n = GlobalSize(h);
+    check(n >= 40 && q->biSize >= 40 && (q->biBitCount == 24 || q->biBitCount == 32) &&
+              (q->biCompression == BI_RGB || q->biCompression == BI_BITFIELDS) && q->biHeight != INT_MIN,
+          L"暂不支持此剪贴板格式。");
+    int w = q->biWidth, ht = abs(q->biHeight), step = q->biBitCount / 8;
+    dimensions(w, ht);
+    size_t offset = size_t(q->biSize) + (q->biCompression == BI_BITFIELDS && q->biSize == 40 ? 12 : 0),
+           stride = (w * step + 3) & ~3;
+    check(offset + stride * ht <= n && stride * ht <= 30000000,
+          L"剪贴板图像过大或不完整，请使用打开或置入。");
+    Grid out(w, ht);
+    bool alphaUsed = false;
+    out.each(out.area(), [&](int x, int y, P& p) {
+        BYTE* ptr = (BYTE*)q + offset + (q->biHeight > 0 ? ht - y - 1 : y) * stride + x * step;
+        p = rgb(ptr[2], ptr[1], ptr[0], step == 4 ? ptr[3] : 255);
+        if (a(p))
+            alphaUsed = true;
+    });
+    if (!alphaUsed)
+        out.each(out.area(), [](int, int, P& p) { p |= 0xff000000; });
+    return out;
+}
+void place(Grid im, Str name) {
+    auto z = doc.sel.box(doc.area());
+    int x = z.x + (z.w - im.w) / 2, y = z.y + (z.h - im.h) / 2;
+    beginEdit(L"置入图层");
+    Layer l(name, doc.w, doc.h);
+    l.img = (im.w == doc.w && im.h == doc.h) ? move(im) : shifted(im, x, y, doc.w, doc.h);
+    doc.add(move(l));
+    doc.sel = {};
+    commit();
+}
+struct Buffer {
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ prev = nullptr;
+    P* ptr = nullptr;
+    int w = 0, h = 0;
+    void release() {
+        if (dc) {
+            SelectObject(dc, prev);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            dc = nullptr;
+        }
+    }
+    ~Buffer() { release(); }
+    void make(int W, int H) {
+        if (dc && w == W && h == H)
+            return;
+        release();
+        w = W;
+        h = H;
+        BITMAPINFO bi{};
+        auto& head = bi.bmiHeader;
+        head.biSize = sizeof(head);
+        head.biWidth = w;
+        head.biHeight = -h;
+        head.biPlanes = 1;
+        head.biBitCount = 32;
+        head.biCompression = BI_RGB;
+        dc = CreateCompatibleDC(nullptr);
+        bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&ptr, nullptr, 0);
+        check(dc && bmp, L"显示缓冲区不足，请缩小窗口。");
+        prev = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT);
+    }
+};
+Str typeface = L"微软雅黑";
+bool bold = false;
+void addText(int x, int y, Str str) {
+    if (str.empty())
+        return;
+    for (size_t i = 0; (i = str.find(L"\\n", i)) != Str::npos; i++)
+        str.replace(i, 2, L"\n");
+    beginEdit(L"文字图层");
+    Layer l(str.substr(0, 26), doc.w, doc.h);
+    HFONT font = CreateFontW(-fontSize, 0, 0, 0, bold ? 700 : 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                             ANTIALIASED_QUALITY, 0, typeface.c_str());
+    Buffer buf;
+    buf.make(min(doc.w, 2048), min(doc.h, 192));
+    auto prev = SelectObject(buf.dc, font);
+    SetTextColor(buf.dc, RGB(255, 255, 255));
+    RECT rc{0, 0, 0, 0};
+    DrawTextW(buf.dc, str.c_str(), -1, &rc, DT_CALCRECT | DT_NOPREFIX);
+    for (int j = max(0, y); j < min(doc.h, y + int(rc.bottom) + 10); j += buf.h)
+        for (int i = max(0, x); i < min(doc.w, x + int(rc.right) + fontSize); i += buf.w) {
+            GdiFlush();
+            fill_n(buf.ptr, buf.w * buf.h, 0);
+            RECT z{x - i, y - j, x - i + rc.right + fontSize, y - j + rc.bottom + 10};
+            DrawTextW(buf.dc, str.c_str(), -1, &z, DT_NOPREFIX | DT_NOCLIP);
+            GdiFlush();
+            l.img.each({i, j, buf.w, buf.h}, [&](int xx, int yy, P& p) {
+                p = alpha(fg, mul(lum(buf.ptr[(yy - j) * buf.w + xx - i]), opacity()));
+            });
+        }
+    SelectObject(buf.dc, prev);
+    DeleteObject(font);
+    doc.add(move(l));
+    commit();
+}
+Doc demo() {
+    Doc d;
+    d.w = 1440;
+    d.h = 960;
+    auto layer = [&](Str name) -> Grid& {
+        d.layers.emplace_back(name, d.w, d.h);
+        return d.layers.back().img;
+    };
+    auto& sky = layer(L"暮色 · 天光");
+    sky.each(d.area(), [](int x, int y, P& p) {
+        double v = y / 960., t = min(1., v / .63);
+        P c = t < .54 ? mix(0xff263966, 0xffbc90ac, rnd(t / .54 * 255))
+                      : mix(0xffbc90ac, 0xffffce93, rnd((t - .54) / .46 * 255));
+        double glow = max(0., 1. - hypot(x - 964., y - 366.) / 520);
+        p = mix(c, 0xffffb475, rnd(138 * glow * glow));
+    });
+    auto& sun = layer(L"落日与流云");
+    sun.each({0, 40, d.w, 520}, [](int x, int y, P& p) {
+        double dist = hypot(x - 964., y - 366.);
+        if (dist < 130)
+            p = alpha(0xfffff0bf, sat(rnd(255 * (130 - dist))));
+        for (int k = 0; k < 6; k++) {
+            double u = x - (k % 2 ? 1070 : 320) - sin(k * 8.) * 195,
+                   v = y - 165 - k * 47 + 8 * sin(.006 * x + k);
+            double f = 1. - abs(v) / (5 + k % 3 * 3) - abs(u) / 360;
+            if (f > 0)
+                p = over(p, 0xffffcdaf, rnd(108 * f));
+        }
+    });
+    auto noise = [](int x, int y) {
+        unsigned t = unsigned(x) * 1597334677u + unsigned(y) * 3812015801u;
+        t = (t ^ (t >> 15)) * 2246822519u;
+        return ((t ^ (t >> 13)) & 65535) / 65535.;
+    };
+    for (int k = 0; k < 3; k++) {
+        auto& hill = layer(k == 0 ? L"远山" : k == 1 ? L"山脊" : L"近岸");
+        P colors[] = {0xffac7489, 0xff805d81, 0xff514871};
+        for (int x = 0; x < d.w; x++) {
+            double h = 376 + k * 87 + 65 * sin(x * .006 + k * 2) + 31 * sin(x * .015 + k) +
+                       11 * sin(x * .042 + k) + 5 * sin(x * .082) + noise(x, k) * 4;
+            if (k == 2)
+                h += 25 * sin(.009 * x);
+            for (int y = int(h); y < 639; y++)
+                hill.put(x, y, mix(colors[k], 0xffec9e92, sat(rnd((y - h) * .45))));
+        }
+    }
+    auto& water = layer(L"湖面 · 倒影");
+    water.each({0, 631, d.w, 329}, [&](int x, int y, P& p) {
+        double k = (y - 631.) / 330, shift = sin(y * 87.7) * 31 + sin(y * .49) * 13;
+        P c = mix(0xffd78f94, 0xff374672, rnd(k * 255));
+        double back = abs(x - 961. + shift * 3);
+        p = mix(c, 0xffffc28b, rnd(168 * max(0., 1 - back / 480) * (1 - k)));
+        if (abs(x - 966. + shift) < (28 + 120 * k) * noise(y / 2, 8) && noise(y, 7) > .48)
+            p = mix(p, 0xffffdd94, rnd(234 * (1 - k)));
+        else if (noise(x / 66, y) > .93)
+            p = mix(p, 0xffffb894, 55);
+    });
+    auto& forest = layer(L"松林剪影");
+    for (int x = 0; x < d.w; x++) {
+        double cut = min(1., min(x / 685., (1440. - x) / 400.));
+        int v = rnd(653 + 315 * cut + 23 * sin(x * .016) + 12 * sin(x * .045));
+        for (int y = v; y < d.h; y++)
+            forest.put(x, y, 0xff17253f);
+        if (noise(x, 19) < .056) {
+            int h = rnd((1. - cut * .86) * (102 + 410 * noise(x, 12)));
+            for (int j = 0; j < h + 12; j++) {
+                int wide = int(1 + (.12 * j) * (1 - ((j / 14) % 3) * .13) * (.56 + noise(j, x) * .65));
+                for (int i = -wide; i <= wide; i++)
+                    forest.put(x + i, v - h + j + abs(i) / 2, 0xff17253f);
+            }
+        }
+    }
+    auto& birds = layer(L"飞鸟");
+    for (int k = 0; k < 6; k++) {
+        int x = 540 + k * 51, y = 227 + int(44 * sin(k * 1.3)), w = 8 + int(noise(k, 3) * 17);
+        for (int i = -w; i <= w; i++) {
+            double t = abs(i) / double(w);
+            int top = y + int(i * .17 - 10 * sin(2 * t));
+            for (int j = 0; j <= int((1 - t) * 4); j++)
+                birds.put(x + i, top + j, 0xff3a304e);
+        }
+    }
+    d.select(int(d.layers.size()) - 1);
+    return d;
+}

@@ -1,0 +1,990 @@
+#pragma once
+#include "form.h"
+enum Id {
+    NEW = 100,
+    OPEN,
+    PLACE,
+    DEMO,
+    SAVE,
+    SAVEAS,
+    EXPORT,
+    EXITAPP,
+    UNDO,
+    REDO,
+    CUT,
+    COPY,
+    COPYALL,
+    PASTE,
+    CLEAR,
+    FILLFG,
+    FILLBG,
+    TRANSFORM,
+    EMPTYHISTORY,
+    RESIZE,
+    CANVASSIZE,
+    CW,
+    CCW,
+    FLIPX,
+    FLIPY,
+    CROPNOW,
+    ADD,
+    DUP,
+    DEL,
+    RENAME,
+    UP,
+    DOWN,
+    MERGE,
+    FLATTEN,
+    MASK,
+    DELMASK,
+    LOCKL,
+    VIS,
+    ALL,
+    NONE,
+    INVERSE,
+    FIT,
+    ACTUAL,
+    PLUS,
+    MINUS,
+    GRID,
+    TOGGLEUI,
+    HELP,
+    ABOUT,
+    MODES,
+    LAYERS,
+    HISTORY,
+    SWAP,
+    COLOR,
+    SECOND,
+    HEXCOLOR,
+    BRUSHSIZE,
+    HARDNESS,
+    STRENGTH,
+    THICKNESS,
+    SHAPEFILL,
+    TOLERANCE,
+    RADIAL,
+    FONTSIZE,
+    FONTNAME,
+    BOLD,
+    ALPHA = 200,
+    SV,
+    HUE,
+    MENU = 250,
+    TOOL = 300,
+    SWATCH = 350,
+    LAYER = 400,
+    EYE = 450,
+    LMASK = 500,
+    HIST = 550,
+    MODE = 610,
+    EFFECT = 700
+};
+enum UiCommand {
+    SKIN = 900,
+    WORK = 904,
+    COLLAPSE = 908,
+    WIN_MIN,
+    WIN_MAX,
+    WIN_CLOSE,
+    SLIDE_SIZE,
+    SLIDE_POWER,
+    SLIDE_HARD,
+    OPACITYVAL,
+    DRAGROW
+};
+Box modeAnchor;
+int movingLayer = -1, overLayer = -1, startRowY = 0;
+bool movingRow = false;
+ULONGLONG hoverSince = 0;
+bool tipVisible = false;
+const wchar_t* menus[] = {L"文件", L"编辑", L"图像", L"图层", L"选择", L"滤镜", L"视图", L"帮助"};
+int W = 0, H = 0, pw = 0, ph = 0, side = 0, mx = -1, my = -1, px = 0, py = 0, hover = 0, scrollY = 0;
+int drag = 0, ax = 0, ay = 0, bx = 0, by = 0, screenX, screenY, offx, offy;
+double zoom = 1;
+int ox = 0, oy = 0;
+bool grid = false, hideUI = false, historyTab = false, holdingSpace = false;
+Box view, svRect, hueRect, rowsRect;
+int rowH = 48;
+vector<POINT> points;
+struct Control {
+    int id;
+    Box box;
+    Str tip;
+};
+vector<Control> controls;
+Control dragging;
+Str feedback;
+ULONGLONG feedbackTime = 0;
+void refresh() {
+    InvalidateRect(win, nullptr, FALSE);
+}
+void notice(Str text) {
+    feedback = move(text);
+    feedbackTime = GetTickCount64() + 4200;
+    refresh();
+}
+void layout() {
+    RECT rc;
+    GetClientRect(win, &rc);
+    pw = rc.right;
+    ph = rc.bottom;
+    W = rnd(pw / dpi);
+    H = rnd(ph / dpi);
+    side = hideUI ? W : W - (W < 1130 ? 264 : W < 1280 ? 290 : 312);
+    int left = hideUI ? 0 : 100, top = 102;
+    view = {left, top, side - left, H - top - 36};
+}
+Box dev(Box z) {
+    return {S(z.x), S(z.y), S(z.right()) - S(z.x), S(z.bottom()) - S(z.y)};
+}
+int sx(double x) {
+    return ox + rnd(zoom * x);
+}
+int sy(double y) {
+    return oy + rnd(zoom * y);
+}
+int ix(int x) {
+    return int(floor((x - ox) / zoom));
+}
+int iy(int y) {
+    return int(floor((y - oy) / zoom));
+}
+void center() {
+    auto z = dev(view);
+    ox = z.x + (z.w - rnd(doc.w * zoom)) / 2;
+    oy = z.y + (z.h - rnd(doc.h * zoom)) / 2;
+}
+void fit() {
+    auto z = dev(view);
+    zoom = clamp(min((z.w - S(56)) / double(doc.w), (z.h - S(64)) / double(doc.h)), .005, 8.);
+    center();
+}
+void scaleAt(double k, int x, int y) {
+    k = clamp(k, .005, 64.);
+    ox = x - rnd((x - ox) * k / zoom);
+    oy = y - rnd((y - oy) * k / zoom);
+    zoom = k;
+    refresh();
+}
+Str pct() {
+    return zoom < .1 ? num(rnd(zoom * 1000) / 10) + L"." + num(rnd(zoom * 1000) % 10) + L"%"
+                     : num(rnd(zoom * 100)) + L"%";
+}
+Str hex(P c) {
+    wchar_t t[16];
+    swprintf_s(t, L"#%06X", c & 0xffffff);
+    return t;
+}
+void titleBar() {
+    Str s = (dirty() ? L"●  " : Str()) + (origin.empty() ? L"未命名" : leaf(origin));
+    SetWindowTextW(win, s.c_str());
+}
+int testHit(int x, int y, Control* out = nullptr) {
+    for (auto it = controls.rbegin(); it != controls.rend(); it++)
+        if (it->box.inside(x, y)) {
+            if (out)
+                *out = *it;
+            return it->id;
+        }
+    return 0;
+}
+Buffer band;
+HDC dc;
+int topY = 0, bottomY = 0;
+bool collecting = false;
+int Y(double y) {
+    return S(y) - topY;
+}
+void hit(int id, Box z, Str tip = L"") {
+    if (collecting && id)
+        controls.push_back({id, z, move(tip)});
+}
+void rawRect(int x, int y, int w, int h, P c) {
+    if (w <= 0 || h <= 0 || y >= bottomY || y + h < topY)
+        return;
+    RECT rc{x, y - topY, x + w, y + h - topY};
+    SetDCBrushColor(dc, ref(c));
+    FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
+}
+void rect(Box z, P c) {
+    auto q = dev(z);
+    rawRect(q.x, q.y, q.w, q.h, c);
+}
+void rr(Box z, P c, int rad = 6) {
+    if (S(z.bottom()) < topY || S(z.y) >= bottomY)
+        return;
+    if (z.w <= 0 || z.h <= 0)
+        return;
+    if (rad >= 5) {
+        using namespace Gdiplus;
+        auto px = dev(z);
+        float x = float(px.x), y = float(px.y - topY), w = float(px.w), h = float(px.h);
+        float d = min({float(S(rad * 2)), w, h});
+        Graphics gfx(dc);
+        gfx.SetSmoothingMode(SmoothingModeAntiAlias);
+        gfx.SetPixelOffsetMode(PixelOffsetModeHalf);
+        SolidBrush brush(Color{c});
+        GraphicsPath path;
+        path.AddArc(x, y, d, d, 180.f, 90.f);
+        path.AddArc(x + w - d, y, d, d, 270.f, 90.f);
+        path.AddArc(x + w - d, y + h - d, d, d, 0.f, 90.f);
+        path.AddArc(x, y + h - d, d, d, 90.f, 90.f);
+        path.CloseFigure();
+        gfx.FillPath(&brush, &path);
+        return;
+    }
+    auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    auto br = SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, ref(c));
+    RoundRect(dc, S(z.x), Y(z.y), S(z.right()) + 1, Y(z.bottom()) + 1, S(rad * 2), S(rad * 2));
+    SelectObject(dc, br);
+    SelectObject(dc, pen);
+}
+void label(Box z, const Str& s, P c = TXT, int align = 0, HFONT font = nullptr) {
+    if (S(z.bottom()) < topY || S(z.y) >= bottomY)
+        return;
+    auto rc = dev(z).rect();
+    OffsetRect(&rc, 0, -topY);
+    SelectObject(dc, font ? font : uiFont);
+    SetTextColor(dc, ref(c));
+    SetBkMode(dc, TRANSPARENT);
+    DrawTextW(dc, s.c_str(), -1, &rc,
+              DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS |
+                  (align == 1   ? DT_CENTER
+                   : align == 2 ? DT_RIGHT
+                                : DT_LEFT));
+}
+enum Icon {
+    IC_EYE = 50,
+    IC_PLUS,
+    IC_MINUS,
+    IC_UP,
+    IC_DOWN,
+    IC_DUP,
+    IC_MASK,
+    IC_DEL,
+    IC_UNDO,
+    IC_REDO,
+    IC_OUT,
+    IC_LOCK,
+    IC_UNLOCK,
+    IC_SAVE,
+    IC_SWAP,
+    IC_DROP,
+    IC_ADD,
+    IC_FOLDER,
+    IC_FIT,
+    IC_CHECK,
+    IC_STANDARD,
+    IC_HIDE,
+    IC_PHOTO,
+    IC_FOCUS,
+    IC_MINI,
+    IC_MAXI,
+    IC_RESTORE,
+    IC_CLOSE,
+    IC_GRAPH,
+    IC_LAYER,
+    IC_HIST,
+    IC_LIGHT,
+    IC_CURVE,
+    IC_LEVEL,
+    IC_PALETTE,
+    IC_BALANCE,
+    IC_BW,
+    IC_DRAG,
+    IC_MODE,
+    IC_DOT
+};
+void icon(int id, int cx, int cy, P col = TXT, double size = 20) {
+    if (S(cy + 14) < topY || S(cy - 14) > bottomY)
+        return;
+    using namespace Gdiplus;
+    Graphics gfx(dc);
+    gfx.SetSmoothingMode(SmoothingModeAntiAlias);
+    gfx.TranslateTransform(float(S(cx)), float(Y(cy)));
+    gfx.ScaleTransform(float(size * dpi / 24), float(size * dpi / 24));
+    Pen pen(Color(col), 1.7f);
+    pen.SetLineJoin(LineJoinRound);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    SolidBrush fill(Color{col});
+    auto l = [&](int x, int y, int u, int v) { gfx.DrawLine(&pen, x, y, u, v); };
+    auto circle = [&](int x, int y, int t) { gfx.DrawEllipse(&pen, x - t, y - t, 2 * t, 2 * t); };
+    auto box = [&](int x, int y, int u, int v) { gfx.DrawRectangle(&pen, x, y, u, v); };
+    auto path = [&](initializer_list<Point> p) { gfx.DrawLines(&pen, p.begin(), int(p.size())); };
+    auto poly = [&](initializer_list<Point> p) { gfx.FillPolygon(&fill, p.begin(), int(p.size())); };
+    switch (id) {
+    case MOVE:
+        l(-10, 0, 10, 0);
+        l(0, -10, 0, 10);
+        path({{-3, -7}, {0, -10}, {3, -7}});
+        path({{-3, 7}, {0, 10}, {3, 7}});
+        path({{-7, -3}, {-10, 0}, {-7, 3}});
+        path({{7, -3}, {10, 0}, {7, 3}});
+        break;
+    case RECTSEL:
+    case OVALSEL:
+        pen.SetDashStyle(DashStyleDash);
+        if (id == RECTSEL)
+            box(-9, -7, 18, 14);
+        else
+            gfx.DrawEllipse(&pen, -10, -8, 20, 16);
+        break;
+    case LASSO:
+        gfx.DrawEllipse(&pen, -10, -9, 20, 15);
+        circle(-5, 6, 3);
+        l(-3, 8, 2, 11);
+        break;
+    case WAND:
+        l(-9, 9, 4, -4);
+        l(-5, -8, -5, -3);
+        l(-8, -6, -2, -6);
+        l(5, -10, 5, -7);
+        l(7, 0, 7, 6);
+        l(4, 3, 10, 3);
+        break;
+    case CROP:
+        path({{-6, -11}, {-6, 6}, {11, 6}});
+        path({{-11, -6}, {6, -6}, {6, 11}});
+        l(-3, 3, 9, -9);
+        break;
+    case PICK:
+        path({{-9, 9}, {-8, 4}, {4, -8}, {8, -4}, {-4, 8}, {-9, 9}});
+        l(0, -8, 8, 0);
+        l(5, -5, 9, -9);
+        break;
+    case BRUSH:
+        path({{-4, 2}, {6, -9}, {9, -9}, {9, -6}, {-1, 5}, {-4, 2}});
+        poly({{-5, 3}, {-2, 6}, {-4, 9}, {-11, 10}, {-8, 4}});
+        break;
+    case ERASE:
+        path({{-10, 3}, {2, -9}, {10, -1}, {0, 9}, {-4, 9}, {-10, 3}});
+        l(-5, -2, 3, 6);
+        l(0, 9, 10, 9);
+        break;
+    case STAMP:
+        circle(0, -6, 4);
+        path({{-2, -2}, {-3, 2}, {-8, 3}, {-9, 6}, {9, 6}, {8, 3}, {3, 2}, {2, -2}});
+        l(-8, 10, 8, 10);
+        break;
+    case FILL:
+        path({{-10, 1}, {-1, -8}, {7, 0}, {-2, 9}, {-10, 1}});
+        l(-7, -10, -1, -3);
+        l(-9, 1, 6, 1);
+        poly({{9, 3}, {6, 8}, {9, 10}, {11, 8}});
+        break;
+    case GRAD: {
+        LinearGradientBrush grad(Point(-9, 0), Point(9, 0), Color(col), Color(15, 0, 0, 0));
+        gfx.FillRectangle(&grad, -9, -7, 18, 14);
+        box(-9, -7, 18, 14);
+        break;
+    }
+    case TEXTTOOL:
+        path({{-8, -5}, {-8, -9}, {8, -9}, {8, -5}});
+        l(0, -9, 0, 9);
+        l(-4, 9, 4, 9);
+        break;
+    case LINE:
+        l(-8, 8, 8, -8);
+        break;
+    case RECTANGLE:
+        box(-9, -7, 18, 14);
+        break;
+    case ELLIPSE:
+        circle(0, 0, 9);
+        break;
+    case HAND:
+        path({{-6, 6},
+              {-10, -1},
+              {-8, -3},
+              {-5, 0},
+              {-5, -7},
+              {-2, -8},
+              {-2, -2},
+              {-2, -10},
+              {1, -10},
+              {1, -2},
+              {1, -8},
+              {4, -8},
+              {4, -2},
+              {5, -6},
+              {8, -6},
+              {8, 3},
+              {5, 9},
+              {-3, 9},
+              {-6, 6}});
+        break;
+    case ZOOM:
+        circle(-2, -2, 7);
+        l(3, 3, 10, 10);
+        break;
+    case IC_EYE:
+    case IC_HIDE:
+        gfx.DrawBezier(&pen, -11, 0, -5, -9, 5, -9, 11, 0);
+        gfx.DrawBezier(&pen, -11, 0, -5, 9, 5, 9, 11, 0);
+        circle(0, 0, 3);
+        if (id == IC_HIDE)
+            l(-9, -9, 9, 9);
+        break;
+    case IC_PLUS:
+        l(0, -7, 0, 7);
+        [[fallthrough]];
+    case IC_MINUS:
+        l(-7, 0, 7, 0);
+        break;
+    case IC_UP:
+        path({{-6, 3}, {0, -3}, {6, 3}});
+        break;
+    case IC_DOWN:
+    case IC_DROP:
+        path({{-6, -3}, {0, 3}, {6, -3}});
+        break;
+    case IC_DUP:
+        box(-5, -5, 14, 14);
+        path({{-9, 5}, {-9, -9}, {5, -9}});
+        break;
+    case IC_MASK:
+        box(-10, -7, 20, 14);
+        circle(0, 0, 4);
+        break;
+    case IC_DEL:
+        path({{-7, -5}, {-6, 9}, {6, 9}, {7, -5}});
+        l(-9, -6, 9, -6);
+        l(-3, -9, 3, -9);
+        l(-2, -2, -2, 5);
+        l(2, -2, 2, 5);
+        break;
+    case IC_UNDO:
+    case IC_REDO: {
+        int k = id == IC_UNDO ? 1 : -1;
+        path({{-4 * k, -9}, {-9 * k, -4}, {-4 * k, 1}});
+        l(-9 * k, -4, 3 * k, -4);
+        gfx.DrawBezier(&pen, 3 * k, -4, 11 * k, -4, 11 * k, 8, 3 * k, 8);
+        l(3 * k, 8, -4 * k, 8);
+        break;
+    }
+    case IC_OUT:
+        path({{-8, 2}, {-8, 9}, {8, 9}, {8, 2}});
+        l(0, 3, 0, -10);
+        path({{-5, -5}, {0, -10}, {5, -5}});
+        break;
+    case IC_LOCK:
+    case IC_UNLOCK:
+        box(-7, -1, 14, 11);
+        gfx.DrawArc(&pen, -5, -10, 10, 12, 180.f, id == IC_LOCK ? 180.f : 120.f);
+        l(-5, -4, -5, 0);
+        if (id == IC_LOCK)
+            l(5, -4, 5, 0);
+        l(0, 3, 0, 6);
+        break;
+    case IC_SAVE:
+        path({{-9, -9}, {5, -9}, {9, -5}, {9, 9}, {-9, 9}, {-9, -9}});
+        box(-5, 1, 10, 8);
+        l(-4, -5, 2, -5);
+        break;
+    case IC_SWAP:
+        path({{-8, -5}, {8, -5}, {4, -9}});
+        path({{8, 5}, {-8, 5}, {-4, 9}});
+        break;
+    case IC_FOLDER:
+        path({{-10, -7}, {-3, -7}, {0, -4}, {10, -4}, {10, 8}, {-10, 8}, {-10, -7}});
+        break;
+    case IC_FIT:
+        path({{-9, -3}, {-9, -8}, {-4, -8}});
+        path({{4, -8}, {9, -8}, {9, -3}});
+        path({{-9, 3}, {-9, 8}, {-4, 8}});
+        path({{9, 3}, {9, 8}, {4, 8}});
+        break;
+    case IC_CHECK:
+        path({{-8, 0}, {-2, 6}, {8, -6}});
+        break;
+    case IC_STANDARD:
+        box(-10, -8, 20, 16);
+        l(-5, -8, -5, 8);
+        l(5, -8, 5, 8);
+        break;
+    case IC_PHOTO:
+        box(-10, -8, 20, 16);
+        circle(4, -3, 2);
+        path({{-9, 5}, {-3, -1}, {5, 7}});
+        break;
+    case IC_FOCUS:
+        path({{-4, -9}, {-9, -9}, {-9, -4}});
+        path({{4, -9}, {9, -9}, {9, -4}});
+        path({{-9, 4}, {-9, 9}, {-4, 9}});
+        path({{4, 9}, {9, 9}, {9, 4}});
+        circle(0, 0, 2);
+        break;
+    case IC_MINI:
+        l(-7, 0, 7, 0);
+        break;
+    case IC_MAXI:
+        box(-7, -7, 14, 14);
+        break;
+    case IC_RESTORE:
+        box(-8, -4, 12, 12);
+        path({{-4, -4}, {-4, -8}, {8, -8}, {8, 4}, {4, 4}});
+        break;
+    case IC_CLOSE:
+        l(-7, -7, 7, 7);
+        l(-7, 7, 7, -7);
+        break;
+    case IC_LAYER:
+        path({{-10, -4}, {0, -9}, {10, -4}, {0, 1}, {-10, -4}});
+        path({{-10, 0}, {0, 5}, {10, 0}});
+        path({{-10, 4}, {0, 9}, {10, 4}});
+        break;
+    case IC_HIST:
+        gfx.DrawArc(&pen, -9, -9, 18, 18, 210.f, 294.f);
+        path({{-10, -8}, {-10, -3}, {-5, -3}});
+        path({{0, -4}, {0, 1}, {4, 3}});
+        break;
+    case IC_LIGHT:
+        circle(0, 0, 5);
+        for (int i = 0; i < 8; i++) {
+            double t = i * PI / 4;
+            l(rnd(cos(t) * 8), rnd(sin(t) * 8), rnd(cos(t) * 10), rnd(sin(t) * 10));
+        }
+        break;
+    case IC_CURVE:
+        path({{-9, -9}, {-9, 9}, {9, 9}});
+        gfx.DrawBezier(&pen, -8, 7, 8, 6, -6, -8, 9, -8);
+        break;
+    case IC_LEVEL:
+        l(-9, 9, -9, 4);
+        l(-5, 9, -5, -5);
+        l(-1, 9, -1, -9);
+        l(3, 9, 3, -3);
+        l(7, 9, 7, 1);
+        break;
+    case IC_PALETTE:
+        circle(-4, 3, 6);
+        circle(4, 3, 6);
+        circle(0, -4, 6);
+        break;
+    case IC_BALANCE:
+        l(-9, -6, 9, -6);
+        l(-9, 0, 9, 0);
+        l(-9, 6, 9, 6);
+        l(-4, -8, -4, -4);
+        l(3, -2, 3, 2);
+        l(-2, 4, -2, 8);
+        break;
+    case IC_BW:
+        circle(0, 0, 9);
+        gfx.FillPie(&fill, -9, -9, 18, 18, 90.f, 180.f);
+        break;
+    case IC_DRAG:
+        for (int j : {-5, 0, 5})
+            for (int i : {-3, 3})
+                gfx.FillEllipse(&fill, i - 1, j - 1, 3, 3);
+        break;
+    case IC_DOT:
+        gfx.FillEllipse(&fill, -4, -4, 8, 8);
+        break;
+    }
+}
+
+P checker(int x, int y, int n) {
+    return ((x / n + y / n) & 1) ? 0xffcacdd5 : 0xfff1f2f6;
+}
+void frame(int x, int y, int w, int h, P col) {
+    rawRect(x, y, w, 1, col);
+    rawRect(x, y + h - 1, w, 1, col);
+    rawRect(x, y, 1, h, col);
+    rawRect(x + w - 1, y, 1, h, col);
+}
+Box updateArea;
+struct TransformFrame {
+    int handle = 0;
+    uint64_t revision = 0;
+    int layer = -1;
+    Box cached;
+    double scale = 1, angle = 0, dx = 0, dy = 0, co = 1, si = 0;
+    Box bounds() {
+        if (doc.sel.active())
+            return doc.sel.bounds;
+        if (revision == doc.id && layer == doc.cur)
+            return cached;
+        auto& im = doc.layer().img;
+        int left = im.w, right = -1, t = im.h, bottom = -1;
+        for (int i = 0; i < int(im.data.size()); i++) {
+            int x = (i % im.nx) * T, y = (i / im.nx) * T, nx = min(im.w - x, T), ny = min(im.h - y, T);
+            if (x >= left && y >= t && x + nx <= right && y + ny <= bottom)
+                continue;
+            auto p = im.read(i);
+            if (!p) {
+                if (!a(im.base))
+                    continue;
+                left = min(left, x);
+                right = max(right, x + nx - 1);
+                t = min(t, y);
+                bottom = max(bottom, y + ny - 1);
+                continue;
+            }
+            for (int j = 0; j < ny; j++)
+                for (int k = 0; k < nx; k++)
+                    if (a(p[j * T + k])) {
+                        left = min(left, x + k);
+                        right = max(right, x + k);
+                        t = min(t, y + j);
+                        bottom = max(bottom, y + j);
+                    }
+        }
+        cached = right < left ? doc.area() : between(left, t, right, bottom);
+        layer = doc.cur;
+        revision = doc.id;
+        return cached;
+    }
+    void reset() {
+        handle = 0;
+        scale = co = 1;
+        angle = dx = dy = si = 0;
+    }
+    array<POINT, 6> nodes() {
+        auto z = bounds();
+        double cx = z.x + z.w * .5, cy = z.y + z.h * .5;
+        auto point = [&](double u, double v) {
+            if (drag != TOOL + MOVE)
+                return POINT{sx(cx + u), sy(cy + v)};
+            auto area = doc.sel.box(doc.area());
+            double x0 = area.x + area.w * .5, y0 = area.y + area.h * .5;
+            double x = (cx + u - x0) * scale, y = (cy + v - y0) * scale;
+            return POINT{sx(x0 + dx + co * x - si * y), sy(y0 + dy + si * x + co * y)};
+        };
+        double w = z.w * .5, h = z.h * .5;
+        return {point(-w, -h), point(w, -h),
+                point(w, h),   point(-w, h),
+                point(0, -h),  point(0, -h - S(20) / zoom / (drag == TOOL + MOVE ? scale : 1.))};
+    }
+    int hoverNode() {
+        if (tool != MOVE || doc.masking || !doc.layer().visible || doc.layer().locked || previewActive ||
+            holdingSpace)
+            return 0;
+        auto p = nodes();
+        for (int i : {5, 0, 1, 2, 3})
+            if (abs(px - p[i].x) <= S(8) && abs(py - p[i].y) <= S(8))
+                return i + 1;
+        return 0;
+    }
+    void calculate(bool snap) {
+        if (!handle) {
+            dx = bx - ax;
+            dy = by - ay;
+            return;
+        }
+        auto z = bounds(), area = doc.sel.box(doc.area());
+        double cx = z.x + z.w * .5, cy = z.y + z.h * .5;
+        double u = ax + .5 - cx, v = ay + .5 - cy, x = bx + .5 - cx, y = by + .5 - cy;
+        if (handle == 6) {
+            angle = atan2(y, x) - atan2(v, u);
+            if (snap)
+                angle = rnd(angle * 12 / PI) * PI / 12;
+            co = cos(angle);
+            si = sin(angle);
+        } else
+            scale = clamp(hypot(x, y) / max(.5, hypot(u, v)), .01, 100.);
+        double k = cx - area.x - area.w * .5, j = cy - area.y - area.h * .5;
+        dx = k - scale * (co * k - si * j);
+        dy = j - scale * (si * k + co * j);
+    }
+    void draw() {
+        if (tool != MOVE || doc.masking || doc.layer().locked || !doc.layer().visible || previewActive)
+            return;
+        auto v = dev(view);
+        if (v.bottom() <= topY || v.y >= bottomY)
+            return;
+        int save = SaveDC(dc);
+        IntersectClipRect(dc, v.x, v.y - topY, v.right(), v.bottom() - topY);
+        auto p = nodes();
+        HPEN pen = CreatePen(PS_SOLID, max(1, S(1)), ref(ACC));
+        SelectObject(dc, pen);
+        SelectObject(dc, GetStockObject(WHITE_BRUSH));
+        MoveToEx(dc, p[0].x, p[0].y - topY, nullptr);
+        for (int i : {1, 2, 3, 0})
+            LineTo(dc, p[i].x, p[i].y - topY);
+        MoveToEx(dc, p[4].x, p[4].y - topY, nullptr);
+        LineTo(dc, p[5].x, p[5].y - topY);
+        int k = S(4);
+        for (int i = 0; i < 4; i++)
+            Rectangle(dc, p[i].x - k, p[i].y - k - topY, p[i].x + k + 1, p[i].y + k + 1 - topY);
+        int x = p[5].x, y = p[5].y - topY;
+        k = S(5);
+        Ellipse(dc, x - k, y - k, x + k + 1, y + k + 1);
+        RestoreDC(dc, save);
+        DeleteObject(pen);
+    }
+} xf;
+void drawCanvas() {
+    auto viewport = dev(view);
+    Box bounds{ox, oy, max(1, sx(doc.w) - ox), max(1, sy(doc.h) - oy)};
+    auto z = bounds.cut(viewport).cut(updateArea).cut({0, topY, pw, bottomY - topY});
+    if (z.empty())
+        return;
+    int n = max(4, S(9));
+    bool moving = drag == TOOL + MOVE;
+    auto az = doc.sel.box(doc.area());
+    double cx = az.x + az.w * .5, cy = az.y + az.h * .5;
+    GdiFlush();
+    for (int y = z.y; y < z.bottom(); y++) {
+        int j = clamp(iy(y), 0, doc.h - 1);
+        P* row = band.ptr + (y - topY) * pw;
+        for (int x = z.x; x < z.right(); x++) {
+            int i = clamp(ix(x), 0, doc.w - 1);
+            P p;
+            if (moving) {
+                p = 0;
+                double ux = (i + .5 - cx - xf.dx) / xf.scale, uy = (j + .5 - cy - xf.dy) / xf.scale;
+                int tx = int(floor(cx + ux * xf.co + uy * xf.si)),
+                    ty = int(floor(cy + uy * xf.co - ux * xf.si));
+                for (int k = 0; k < int(doc.layers.size()); k++) {
+                    auto& l = doc.layers[k];
+                    if (!l.visible)
+                        continue;
+                    P q = l.pixel(i, j);
+                    if (k == doc.cur) {
+                        if (doc.masking) {
+                            int val = doc.sel.has(tx, ty) && doc.area().inside(tx, ty)
+                                          ? lum(l.mask.get(tx, ty))
+                                      : doc.sel.has(i, j) ? 255
+                                                          : lum(l.mask.get(i, j));
+                            P orig = l.img.get(i, j);
+                            q = alpha(orig, mul(a(orig), val));
+                        } else {
+                            if (doc.sel.has(i, j))
+                                q = 0;
+                            if (doc.sel.has(tx, ty))
+                                q = over(q, l.pixel(tx, ty));
+                        }
+                    }
+                    p = over(p, q, l.opacity, l.mode);
+                }
+            } else if (zoom < 1.8 && abs(zoom - 1.) > .001) {
+                double xx = (x - ox + .5) / zoom - .5, yy = (y - oy + .5) / zoom - .5;
+                double delta = zoom < .5 ? .25 / zoom : .5;
+                int x0 = clamp(int(floor(xx + .5 - delta)), 0, doc.w - 1),
+                    y0 = clamp(int(floor(yy + .5 - delta)), 0, doc.h - 1);
+                int x1 = clamp(int(floor(xx + .5 + delta)), 0, doc.w - 1),
+                    y1 = clamp(int(floor(yy + .5 + delta)), 0, doc.h - 1);
+                int kx = zoom < .5 ? 128 : rnd(255 * (xx - floor(xx))),
+                    ky = zoom < .5 ? 128 : rnd(255 * (yy - floor(yy)));
+                auto at = [&](int u, int v) {
+                    P t = sample(u, v);
+                    return a(t) == 255 ? t : over(checker(x - ox, y - oy, n), t);
+                };
+                p = mix(mix(at(x0, y0), at(x1, y0), kx), mix(at(x0, y1), at(x1, y1), kx), ky);
+            } else
+                p = sample(i, j);
+            if (a(p) != 255)
+                p = over(checker(x - ox, y - oy, n), p);
+            if (grid && zoom >= 7 && ((x - ox) == rnd(i * zoom) || (y - oy) == rnd(j * zoom)))
+                p = mix(p, 0xff717887, 126);
+            row[x] = p;
+            if (doc.sel.active() && doc.sel.has(i, j)) {
+                int d = max(1, int(1. / zoom));
+                if ((x == sx(i) || zoom < 1) && (!doc.sel.has(i - d, j) || !doc.sel.has(i + d, j)) ||
+                    (y == sy(j) || zoom < 1) && (!doc.sel.has(i, j - d) || !doc.sel.has(i, j + d)))
+                    row[x] = ((x + y) / S(5)) % 2 ? 0xff111111 : ~0u;
+            }
+        }
+    }
+    int dsave = SaveDC(dc);
+    IntersectClipRect(dc, z.x, z.y - topY, z.right(), z.bottom() - topY);
+    auto outline = [&](int t, int x, int y, int u, int v) {
+        int l = min(x, u), tt = min(y, v) - topY, rr = max(x, u) + 1, bb = max(y, v) + 1 - topY;
+        bool dashed = t == RECTSEL || t == OVALSEL || t == CROP || t == LASSO || t == GRAD;
+        if (t == CROP) {
+            for (int i = 1; i <= 2; i++) {
+                rawRect(l + (rr - l) * i / 3, tt + topY, 1, bb - tt, ~0u);
+                rawRect(l, tt + topY + (bb - tt) * i / 3, rr - l, 1, ~0u);
+            }
+        }
+        auto pen = CreatePen(dashed ? PS_DASH : PS_SOLID, dashed ? 1 : max(1, rnd(zoom * lineSize)),
+                             ref(dashed ? ~0u : fg));
+        auto old = SelectObject(dc, pen);
+        SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+        SetBkMode(dc, OPAQUE);
+        SetBkColor(dc, RGB(20, 20, 20));
+        if (t == LINE || t == GRAD) {
+            MoveToEx(dc, x, y - topY, nullptr);
+            LineTo(dc, u, v - topY);
+        } else if (t == ELLIPSE || t == OVALSEL)
+            Ellipse(dc, l, tt, rr, bb);
+        else if (t == LASSO) {
+            bool start = true;
+            for (auto p : points) {
+                if (start)
+                    MoveToEx(dc, sx(p.x), sy(p.y) - topY, nullptr);
+                else
+                    LineTo(dc, sx(p.x), sy(p.y) - topY);
+                start = false;
+            }
+        } else
+            Rectangle(dc, l, tt, rr, bb);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    };
+    if (drag >= TOOL && drag < TOOL + TOOLCOUNT) {
+        int t = drag - TOOL;
+        if (t == RECTSEL || t == OVALSEL || t == CROP || t == LASSO || t == GRAD || t == LINE ||
+            t == RECTANGLE || t == ELLIPSE)
+            outline(t, sx(ax), sy(ay), sx(bx), sy(by));
+    }
+    if (doc.sel.active() && !doc.sel.mask.w) {
+        auto v = doc.sel.bounds;
+        outline(RECTSEL, sx(v.x), sy(v.y), sx(v.right()) - 1, sy(v.bottom()) - 1);
+    }
+    if ((tool == BRUSH || tool == ERASE || tool == STAMP) && !holdingSpace && view.inside(mx, my) &&
+        !moving) {
+        int rad = max(2, rnd(brush * zoom / 2));
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        for (int i = 0; i < 2; i++) {
+            SelectObject(dc, GetStockObject(i ? WHITE_PEN : BLACK_PEN));
+            Ellipse(dc, px - rad, py - rad - topY, px + rad + 1, py + rad + 1 - topY);
+            rad--;
+        }
+    }
+    RestoreDC(dc, dsave);
+}
+void btn(int id, Box z, int ic, Str help, bool active = false, int sz = 19) {
+    if (active || hover == id)
+        rr(z, active ? TINT : HOVER);
+    icon(ic, z.x + z.w / 2, z.y + z.h / 2, active ? ACC : TXT, sz);
+    hit(id, z, help);
+}
+void chip(int id, Box z, Str text, bool on = false) {
+    rr(z, on ? TINT : hover == id ? HOVER : SOFT, 7);
+    label(z, text, on ? ACC : TXT, 1);
+    hit(id, z, text);
+}
+void track(int id, Box box, int value, int maxv, Str hint) {
+    int y = box.y + box.h / 2, x = box.x + value * (box.w - 1) / maxv;
+    rr({box.x, y - 2, box.w, 4}, RAIL, 2);
+    if (x > box.x)
+        rr({box.x, y - 2, x - box.x, 4}, ACC, 2);
+    rr({x - 7, y - 7, 14, 14}, PANEL, 7);
+    rr({x - 5, y - 5, 10, 10}, hover == id ? TXT : ACC, 5);
+    hit(id, box, hint);
+}
+#include "chrome.h"
+P swatches[] = {0xff15161a, 0xffffffff, 0xff9c9fac, 0xffff7c80, 0xffffad69, 0xffffda84,
+                0xff8dd8a9, 0xff56cacf, 0xff62a4f8, 0xff967aff, 0xffe589db, 0xffa56557};
+struct Thumbnail {
+    uint64_t revision = 0;
+    int w = 0, h = 0;
+    vector<P> pixels;
+    void update(const Grid& im, int iw, int ih) {
+        if (iw == w && ih == h && (doc.id == revision || pending))
+            return;
+        w = iw;
+        h = ih;
+        int factor = im.w * int64_t(im.h) > 5000000 ? 2 : im.w > 3 * w ? 6 : 2;
+        pixels.resize(w * h);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int sr = 0, sg = 0, sb = 0, sa = 0, maxAlpha = 0;
+                for (int j = 0; j < factor; j++)
+                    for (int i = 0; i < factor; i++) {
+                        int xx = int((x + (i + .5) / factor) * im.w / w),
+                            yy = int((y + (j + .5) / factor) * im.h / h);
+                        P c = im.get(xx, yy);
+                        int k = a(c);
+                        if (k) {
+                            sr += r(c) * k;
+                            sg += g(c) * k;
+                            sb += b(c) * k;
+                            sa += k;
+                            maxAlpha = max(maxAlpha, k);
+                        }
+                    }
+                int avg = sa / (factor * factor);
+                pixels[y * w + x] = sa ? rgb(sr / sa, sg / sa, sb / sa, (avg * 2 + maxAlpha) / 3) : 0;
+            }
+        revision = pending ? 0 : doc.id;
+    }
+} mini[80];
+void thumb(const Grid& im, Box box, bool selected, int index) {
+    auto v = dev(box);
+    if (v.bottom() < topY || v.y >= bottomY)
+        return;
+    double z = min((v.w - 4.) / im.w, (v.h - 4.) / im.h);
+    int w = max(1, rnd(im.w * z)), h = max(1, rnd(im.h * z));
+    int l = v.x + (v.w - w) / 2, t = v.y + (v.h - h) / 2;
+    auto& cache = mini[index];
+    cache.update(im, min(w, 96), min(h, 72));
+    frame(v.x, v.y, v.w, v.h, selected ? ACC : RAIL);
+    GdiFlush();
+    for (int y = max(t, topY); y < min(t + h, bottomY); y++)
+        for (int x = l; x < l + w; x++) {
+            if (x < 0 || x >= pw)
+                continue;
+            band.ptr[(y - topY) * pw + x] =
+                over(checker(x - l, y - t, S(4)),
+                     cache.pixels[((y - t) * cache.h / h) * cache.w + (x - l) * cache.w / w]);
+        }
+}
+int visibleRows = 0;
+enum { PARAM = 810, PARAMNUM = 814, APPLY = 820, CANCELFX, COMPARE, RESETFX };
+void adjustmentPanel() {
+    int x = side + 18, w = W - side - 48;
+    label({x, 128, w, 35}, effectNames[adjustment], TXT, 0, logoFont);
+    label({x, 165, w, 25}, Str(doc.masking ? L"蒙版    /    " : L"图层    /    ") + doc.layer().name,
+          MUTED, 0, smallFont);
+    int y = 202;
+    if (adjustment == CURVES && H >= 794) {
+        int n = min(168, w - 10);
+        rr({x, y, w, n}, BACK);
+        int l = x + (w - n) / 2;
+        for (int k = 0; k < 5; k++) {
+            rect({l, y + n * k / 4, n, 1}, EDGECLR);
+            rect({l + n * k / 4, y, 1, n}, EDGECLR);
+        }
+        for (int i = 0; i <= 255; i++)
+            rect({l + i * n / 255, y + n - lut[0][i] * n / 255, 2, 2}, ACC);
+        for (int j = 0; j < 3; j++)
+            rr({l + (j + 1) * n / 4 - 4, y + n - params[j].value * n / 255 - 4, 9, 9}, TXT, 5);
+        y += n + 16;
+    }
+    for (int i = 0; i < int(params.size()); i++) {
+        auto& p = params[i];
+        label({x, y, w - 62, 27}, p.name);
+        chip(PARAMNUM + i, {x + w - 56, y, 56, 27}, num(p.value));
+        track(PARAM + i, {x + 4, y + 32, w - 9, 26}, p.value - p.lo, p.hi - p.lo, p.name);
+        y += 69;
+    }
+    int half = (w - 10) / 2;
+    chip(COMPARE, {x, y + 5, half, 30}, previewBefore ? L"返回预览" : L"查看原图", previewBefore);
+    chip(RESETFX, {x + half + 10, y + 5, half, 30}, L"重置");
+    y += 56;
+    chip(CANCELFX, {x, y, half, 34}, L"取消");
+    Box z{x + half + 10, y, half, 34};
+    rr(z, ACC);
+    label(z, L"应用", ONACC, 1, headFont);
+    hit(APPLY, z);
+    label({x, y + 44, w, 26}, L"Enter 应用      Esc 取消", MUTED, 1, smallFont);
+}
+#include "panels.h"
+void paint(HDC dest, RECT rc) {
+    if (!doc.w || pw <= 0 || ph <= 0 || W < 800 || H < 550)
+        return;
+    updateArea = {int(rc.left), int(rc.top), int(rc.right - rc.left), int(rc.bottom - rc.top)};
+    int bh = min(512, max(64, 1200000 / pw));
+    band.make(pw, bh);
+    dc = band.dc;
+    controls.clear();
+    collecting = true;
+    for (topY = rc.top; topY < rc.bottom; topY += bh) {
+        bottomY = min(int(rc.bottom), topY + bh);
+        rawRect(0, topY, pw, bottomY - topY, BACK);
+        drawCanvas();
+        xf.draw();
+        toolbar();
+        dock();
+        status();
+        tooltip();
+        collecting = false;
+        BitBlt(dest, rc.left, topY, rc.right - rc.left, bottomY - topY, dc, rc.left, 0, SRCCOPY);
+    }
+}

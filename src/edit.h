@@ -1,0 +1,562 @@
+#pragma once
+#include "io.h"
+enum Tool {
+    MOVE,
+    RECTSEL,
+    OVALSEL,
+    LASSO,
+    WAND,
+    CROP,
+    PICK,
+    BRUSH,
+    ERASE,
+    STAMP,
+    FILL,
+    GRAD,
+    TEXTTOOL,
+    LINE,
+    RECTANGLE,
+    ELLIPSE,
+    HAND,
+    ZOOM,
+    TOOLCOUNT
+};
+const wchar_t* toolNames[] = {L"移动", L"矩形选框", L"椭圆选框", L"套索",     L"魔棒",   L"裁剪",
+                              L"吸管", L"画笔",     L"橡皮擦",   L"仿制图章", L"油漆桶", L"渐变",
+                              L"文字", L"直线",     L"矩形",     L"椭圆",     L"抓手",   L"缩放"};
+const char shortcuts[] = "VMOLWCIBESGUTKRYHZ";
+int tool = BRUSH, brush = 34, strength = 100, hardness = 78, tolerance = 28, fontSize = 80, lineSize = 5;
+bool solid = false, radial = false;
+P fg = 0xff48ad82, bg = ~0u;
+double hue = 0, satn = 0, val = 0;
+void color(P p) {
+    fg = p | 0xff000000;
+    toHSV(fg, hue, satn, val);
+}
+int opacity() {
+    return rnd(2.55 * strength);
+}
+P ink(P c) {
+    return doc.masking ? gray(lum(c)) : c;
+}
+void fillSelection(P c, bool clear = false) {
+    doc.editable();
+    beginEdit(clear ? L"清除" : L"填充");
+    P q = clear ? (doc.masking ? gray(0) : 0) : ink(c);
+    doc.target().each(doc.sel.box(doc.area()), [&](int x, int y, P& p) {
+        if (doc.sel.has(x, y))
+            p = q;
+    });
+    commit();
+}
+Grid extract(const Grid& im, const Selection& s) {
+    auto z = s.box(im.area());
+    Grid cut(z.w, z.h);
+    if (!s.active())
+        return im;
+    cut.each(cut.area(), [&](int x, int y, P& p) {
+        if (s.has(x + z.x, y + z.y))
+            p = im.get(x + z.x, y + z.y);
+    });
+    return cut;
+}
+Grid shifted(const Grid& im, int x, int y, int w, int h, P back = 0) {
+    Grid out(w, h, back);
+    out.each({x, y, im.w, im.h}, [&](int i, int j, P& p) { p = im.get(i - x, j - y); });
+    return out;
+}
+P linear(const Grid& im, double x, double y) {
+    int i = int(floor(x)), j = int(floor(y));
+    double dx = x - i, dy = y - j;
+    int x0 = clamp(i, 0, im.w - 1), x1 = min(i + 1, im.w - 1), y0 = clamp(j, 0, im.h - 1),
+        y1 = min(j + 1, im.h - 1);
+    P c[4]{im.get(x0, y0), im.get(x1, y0), im.get(x0, y1), im.get(x1, y1)};
+    double f[4]{(1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy};
+    double al = 0, red = 0, green = 0, blue = 0;
+    for (int k = 0; k < 4; k++) {
+        double t = f[k] * a(c[k]);
+        al += t;
+        red += t * r(c[k]);
+        green += t * g(c[k]);
+        blue += t * b(c[k]);
+    }
+    return al > 0.001 ? rgb(rnd(red / al), rnd(green / al), rnd(blue / al), rnd(al)) : 0;
+}
+void reshape(int w, int h, int action, int dx = 0, int dy = 0) {
+    dimensions(w, h);
+    beginEdit(action == 0 ? L"裁剪 / 画布大小" : action == 1 ? L"图像大小" : L"旋转 / 翻转");
+    auto apply = [&](Grid& im, bool mask) {
+        if (!action) {
+            im = shifted(im, dx, dy, w, h, mask ? ~0u : 0);
+            return;
+        }
+        Grid out(w, h);
+        out.each(out.area(), [&](int x, int y, P& p) {
+            if (action == 1)
+                p = linear(im, (x + .5) * im.w / w - .5, (y + .5) * im.h / h - .5);
+            if (action == 2)
+                p = im.get(y, im.h - 1 - x);
+            if (action == 3)
+                p = im.get(im.w - 1 - y, x);
+            if (action == 4)
+                p = im.get(im.w - 1 - x, y);
+            if (action == 5)
+                p = im.get(x, im.h - 1 - y);
+        });
+        im = move(out);
+    };
+    for (auto& l : doc.layers) {
+        apply(l.img, false);
+        if (l.mask.w)
+            apply(l.mask, true);
+    }
+    doc.w = w;
+    doc.h = h;
+    doc.sel = {};
+    commit();
+}
+void transformPixels(double sx, double sy, double deg, double dx = 0, double dy = 0) {
+    doc.editable();
+    check(sx >= .01 && sx <= 100 && sy >= .01 && sy <= 100, L"缩放请输入 1 到 10000 之间的百分比。");
+    beginEdit(L"变换");
+    auto z = doc.sel.box(doc.area());
+    double cx = z.x + z.w * .5, cy = z.y + z.h * .5, t = deg * PI / 180., co = cos(t), si = sin(t);
+    auto apply = [&](Grid& im, bool mask) {
+        Grid tmp = extract(im, doc.sel), out = doc.sel.active() ? im : Grid(im.w, im.h, mask ? ~0u : 0);
+        out.each(out.area(), [&](int x, int y, P& p) {
+            if (doc.sel.has(x, y))
+                p = mask ? ~0u : 0;
+            double u = x + .5 - cx - dx, v = y + .5 - cy - dy;
+            double xx = (u * co + v * si) / sx + z.w * .5, yy = (v * co - u * si) / sy + z.h * .5;
+            if (xx >= 0 && yy >= 0 && xx < z.w && yy < z.h) {
+                P q = (sx == 1 && sy == 1 && deg == 0) ? tmp.get(int(xx), int(yy))
+                                                       : linear(tmp, xx - .5, yy - .5);
+                p = over(p, q);
+            }
+        });
+        im = move(out);
+    };
+    apply(doc.target(), doc.masking);
+    if (!doc.masking && doc.layer().mask.w && !doc.sel.active())
+        apply(doc.layer().mask, true);
+    doc.sel = {};
+    commit();
+}
+void newMask() {
+    doc.editable();
+    check(!doc.layer().mask.w, L"当前图层已有蒙版。");
+    beginEdit(L"添加蒙版");
+    auto& m = doc.layer().mask;
+    m = Grid(doc.w, doc.h, doc.sel.active() ? gray(0) : ~0u);
+    if (doc.sel.active())
+        m.each(doc.sel.bounds, [&](int x, int y, P& p) {
+            if (doc.sel.has(x, y))
+                p = ~0u;
+        });
+    doc.sel = {};
+    doc.masking = true;
+    commit();
+    color(gray(0));
+    bg = ~0u;
+}
+void mergeDown() {
+    doc.editable();
+    check(doc.cur > 0, L"已经是最底层。");
+    auto& l = doc.layer();
+    auto& d = doc.layers[doc.cur - 1];
+    check(!d.locked && d.visible, L"请先显示并解锁下方图层。");
+    beginEdit(L"向下合并");
+    Grid out(doc.w, doc.h);
+    out.each(out.area(), [&](int x, int y, P& p) {
+        p = over(over(0, d.pixel(x, y), d.opacity), l.pixel(x, y), l.opacity, l.mode);
+    });
+    d.img = move(out);
+    d.mask = {};
+    d.opacity = 255;
+    d.mode = 0;
+    doc.layers.erase(doc.layers.begin() + doc.cur);
+    doc.select(doc.cur - 1);
+    commit();
+}
+void inverseSelection() {
+    auto s = doc.sel;
+    Selection out{doc.area()};
+    if (s.active()) {
+        out.mask = Grid(doc.w, doc.h, 1);
+        if (!s.mask.w && s.bounds.w == doc.w && s.bounds.h == doc.h) {
+            doc.sel = {};
+            return;
+        }
+        out.mask.each(s.bounds, [&](int x, int y, P& p) {
+            if (s.has(x, y))
+                p = 0;
+        });
+    }
+    doc.sel = move(out);
+}
+void ellipseSelect(Box box) {
+    Selection out{box, Grid(doc.w, doc.h)};
+    out.mask.each(box, [&](int x, int y, P& p) {
+        double u = (x - box.x + .5) * 2 / box.w - 1, v = (y - box.y + .5) * 2 / box.h - 1;
+        p = u * u + v * v <= 1;
+    });
+    doc.sel = move(out);
+}
+void lassoSelect(vector<POINT> pts) {
+    if (pts.size() < 3)
+        return;
+    int l = doc.w, t = doc.h, rr = -1, bb = -1;
+    for (auto p : pts) {
+        l = min(l, int(p.x));
+        t = min(t, int(p.y));
+        rr = max(rr, int(p.x));
+        bb = max(bb, int(p.y));
+    }
+    auto z = between(l, t, rr, bb).cut(doc.area());
+    if (z.empty())
+        return;
+    Selection out{z, Grid(doc.w, doc.h)};
+    pts.push_back(pts[0]);
+    vector<int> hits;
+    for (int y = z.y; y < z.bottom(); y++) {
+        hits.clear();
+        for (size_t i = 1; i < pts.size(); i++) {
+            auto p = pts[i - 1], q = pts[i];
+            if ((p.y > y) != (q.y > y))
+                hits.push_back(rnd(p.x + double(y - p.y) * (q.x - p.x) / (q.y - p.y)));
+        }
+        sort(hits.begin(), hits.end());
+        for (size_t i = 1; i < hits.size(); i += 2)
+            for (int x = max(0, hits[i - 1]); x < min(doc.w, hits[i]); x++)
+                out.mask.put(x, y, 1);
+    }
+    doc.sel = move(out);
+}
+void flood(int x, int y, bool wand) {
+    if (!wand) {
+        doc.editable();
+        if (!doc.sel.has(x, y))
+            return;
+    }
+    Grid seen(doc.w, doc.h);
+    auto& im = doc.target();
+    P src = im.get(x, y);
+    auto test = [&](int i, int j) {
+        if (!doc.area().inside(i, j) || seen.get(i, j) || (!wand && !doc.sel.has(i, j)))
+            return false;
+        P p = im.get(i, j);
+        return abs(a(p) - a(src)) <= tolerance &&
+               ((!a(p) && !a(src)) ||
+                max({abs(r(p) - r(src)), abs(g(p) - g(src)), abs(b(p) - b(src))}) <= tolerance);
+    };
+    vector<POINT> todo{{x, y}};
+    int l = x, t = y, rr = x, bb = y;
+    while (!todo.empty()) {
+        auto q = todo.back();
+        todo.pop_back();
+        int i = q.x, j = q.y;
+        if (!test(i, j))
+            continue;
+        while (test(i - 1, j))
+            i--;
+        l = min(l, i);
+        t = min(t, j);
+        bb = max(bb, j);
+        bool up = false, down = false;
+        while (test(i, j)) {
+            seen.put(i, j, 1);
+            bool u = test(i, j - 1), v = test(i, j + 1);
+            if (u && !up)
+                todo.push_back({i, j - 1});
+            if (v && !down)
+                todo.push_back({i, j + 1});
+            up = u;
+            down = v;
+            i++;
+        }
+        check(todo.size() < 250000, L"选区过于复杂，请降低容差或缩小选区。");
+        rr = max(i - 1, rr);
+    }
+    auto z = between(l, t, rr, bb);
+    if (wand)
+        doc.sel = {z, move(seen)};
+    else {
+        beginEdit(L"油漆桶");
+        im.each(z, [&](int xx, int yy, P& p) {
+            if (seen.get(xx, yy))
+                p = over(p, ink(fg), opacity());
+        });
+        commit();
+    }
+}
+int srcX = -1, srcY = 0, cloneX = 0, cloneY = 0;
+Grid coverage;
+void dab(double x, double y) {
+    double rad = brush * .5;
+    int left = int(floor(x - rad)), top = int(floor(y - rad));
+    Box z{left, top, brush + 3, brush + 3};
+    auto& original = past.back().doc.target();
+    doc.target().each(z, [&](int i, int j, P& p) {
+        double d = hypot(i - x, j - y);
+        if (d >= rad + .5 || !doc.sel.has(i, j))
+            return;
+        int op = rnd(opacity() * min(1., (rad + .5 - d) / max(1., rad * (1 - hardness * .01))));
+        if (op <= int(coverage.get(i, j)))
+            return;
+        coverage.put(i, j, op);
+        P q = original.get(i, j);
+        if (tool == ERASE)
+            p = doc.masking ? mix(q, gray(0), op) : alpha(q, mul(a(q), 255 - op));
+        else
+            p = over(q, tool == STAMP ? original.get(i + cloneX, j + cloneY) : ink(fg), op);
+    });
+    invalidate(z);
+}
+void stroke(int x, int y, int xx, int yy) {
+    int n = max(1, int(ceil(hypot(xx - x, yy - y) / max(1., brush * .095))));
+    for (int i = 1; i <= n; i++)
+        dab(x + (xx - x) * double(i) / n, y + (yy - y) * double(i) / n);
+}
+void shape(int x, int y, int xx, int yy) {
+    doc.editable();
+    beginEdit(toolNames[tool]);
+    Box z = between(x, y, xx, yy);
+    int pad = lineSize + 2;
+    Box bounds =
+        tool == GRAD ? doc.sel.box(doc.area()) : Box{z.x - pad, z.y - pad, z.w + 2 * pad, z.h + 2 * pad};
+    double dx = xx - x, dy = yy - y, len = max(1., dx * dx + dy * dy);
+    doc.target().each(bounds, [&](int i, int j, P& p) {
+        if (!doc.sel.has(i, j))
+            return;
+        double u = i - x, v = j - y, k = (u * dx + v * dy) / len;
+        if (tool == GRAD) {
+            if (radial)
+                k = sqrt((u * u + v * v) / len);
+            p = over(p, ink(mix(fg, bg, sat(rnd(k * 255)))), opacity());
+            return;
+        }
+        double d = 0;
+        if (tool == LINE) {
+            k = clamp(k, 0., 1.);
+            d = hypot(u - k * dx, v - k * dy) - lineSize * .5;
+        } else {
+            double w = z.w * .5, h = z.h * .5, tx = abs(i - z.x + .5 - w), ty = abs(j - z.y + .5 - h);
+            d = tool == RECTANGLE ? max(tx - w, ty - h) : (hypot(tx / w, ty / h) - 1) * min(w, h);
+            if (!solid)
+                d = abs(d) - lineSize * .5;
+        }
+        if (d < .5)
+            p = over(p, ink(fg), rnd(opacity() * min(1., .5 - d)));
+    });
+    commit();
+}
+enum Effect {
+    LIGHT,
+    HSL,
+    LEVEL,
+    GREY,
+    NEG,
+    SEPIA,
+    THRESH,
+    BLUR,
+    SHARP,
+    EDGE,
+    EMBOSS,
+    MOSAIC,
+    NOISE,
+    POSTER,
+    BALANCE,
+    CURVES
+};
+const wchar_t* effectNames[] = {L"亮度 / 对比度", L"色相 / 饱和度", L"色阶",     L"黑白",
+                                L"反相",          L"复古色调",      L"阈值",     L"模糊",
+                                L"锐化",          L"查找边缘",      L"浮雕",     L"马赛克",
+                                L"添加杂色",      L"色调分离",      L"色彩平衡", L"曲线 · 三点调节"};
+struct Param {
+    Str name;
+    int lo, hi, value;
+};
+vector<Param> params;
+int adjustment = 0;
+int lut[3][256];
+void rebuildLut() {
+    int u = params[0].value, v = params.size() > 1 ? params[1].value : 0,
+        w = params.size() > 2 ? params[2].value : 0;
+    for (int t = 0; t < 256; t++) {
+        int n = t;
+        switch (adjustment) {
+        case LIGHT:
+            n = sat(rnd((t - 127.5) * ((101. + v) / (101. - v)) + 127.5 + u * 2.55));
+            break;
+        case LEVEL:
+            n = sat(rnd(255 * pow(clamp((t - u) / double(max(1, v - u)), 0., 1.), 100. / w)));
+            break;
+        case THRESH:
+            n = t >= u ? 255 : 0;
+            break;
+        case POSTER:
+            n = rnd(rnd(t * (u - 1) / 255.) * 255. / (u - 1));
+            break;
+        case CURVES: {
+            int c[7] = {-u, 0, u, v, w, 255, 510 - w};
+            int k = t / 64;
+            double x = (t - k * 64) / (k == 3 ? 63. : 64.);
+            double x0 = c[k], x1 = c[k + 1], x2 = c[k + 2], x3 = c[k + 3];
+            n = sat(
+                rnd(x1 + .5 * x *
+                             (x2 - x0 +
+                              x * (2 * x0 - 5 * x1 + 4 * x2 - x3 + x * (3 * x1 - 3 * x2 + x3 - x0)))));
+            break;
+        }
+        }
+        for (int k = 0; k < 3; k++)
+            lut[k][t] = adjustment == BALANCE ? sat(t + params[k].value) : n;
+    }
+}
+P previewPixel(P p) {
+    if (adjustment == HSL) {
+        double h = 0, s, v;
+        toHSV(p, h, s, v);
+        return alpha(hsv(h + params[0].value, clamp(s * (1 + params[1].value / 100.), 0., 1.),
+                         clamp(v + params[2].value * .01, 0., 1.)),
+                     a(p));
+    }
+    if (adjustment == THRESH)
+        return alpha(gray(lut[0][lum(p)]), a(p));
+    return alpha(ink(rgb(lut[0][r(p)], lut[1][g(p)], lut[2][b(p)])), a(p));
+}
+void startPreview(int id) {
+    doc.editable();
+    adjustment = id;
+    switch (id) {
+    case LIGHT:
+        params = {{L"亮度", -100, 100, 0}, {L"对比度", -100, 100, 0}};
+        break;
+    case LEVEL:
+        params = {{L"黑场", 0, 254, 0}, {L"白场", 1, 255, 255}, {L"中间调 × 100", 10, 400, 100}};
+        break;
+    case BALANCE:
+        params = {{L"青色    /    红色", -100, 100, 0},
+                  {L"洋红    /    绿色", -100, 100, 0},
+                  {L"黄色    /    蓝色", -100, 100, 0}};
+        break;
+    case HSL:
+        params = {{L"色相", -180, 180, 0}, {L"饱和度", -100, 100, 0}, {L"明度", -100, 100, 0}};
+        break;
+    case CURVES:
+        params = {{L"阴影    /    输入 64", 0, 255, 64},
+                  {L"中间调  /  输入 128", 0, 255, 128},
+                  {L"高光    /    输入 192", 0, 255, 192}};
+        break;
+    case THRESH:
+        params = {{L"阈值", 0, 255, 128}};
+        break;
+    case POSTER:
+        params = {{L"色阶数", 2, 64, 6}};
+        break;
+    }
+    previewActive = true;
+    previewBefore = false;
+    rebuildLut();
+    invalidate(doc.area());
+}
+void endPreview(bool apply) {
+    previewActive = false;
+    previewBefore = false;
+    invalidate(doc.area());
+    if (apply) {
+        beginEdit(effectNames[adjustment]);
+        doc.target().each(doc.sel.box(doc.area()), [](int x, int y, P& p) {
+            if (doc.sel.has(x, y))
+                p = previewPixel(p);
+        });
+        commit();
+    }
+}
+void effect(int id, int u = 0, int v = 0, int w = 0) {
+    doc.editable();
+    beginEdit(effectNames[id]);
+    auto& im = doc.target();
+    Grid old = im;
+    auto box = doc.sel.box(doc.area());
+    auto get = [&](int x, int y) { return old.get(clamp(x, 0, doc.w - 1), clamp(y, 0, doc.h - 1)); };
+    unsigned seed = 732;
+    if (id == BLUR) {
+        int radius = clamp(u, 1, 60);
+        for (int pass = 0; pass < 2; pass++) {
+            Grid result = old;
+            Box work = pass ? box : Box{box.x, box.y - radius, box.w, box.h + 2 * radius};
+            result.each(work, [&](int x, int y, P& p) {
+                if (pass && !doc.sel.has(x, y))
+                    return;
+                int red = 0, green = 0, blue = 0, aa = 0;
+                for (int k = -radius; k <= radius; k++) {
+                    P c = get(x + (!pass ? k : 0), y + (pass ? k : 0));
+                    red += r(c) * a(c);
+                    green += g(c) * a(c);
+                    blue += b(c) * a(c);
+                    aa += a(c);
+                }
+                p = aa ? rgb(red / aa, green / aa, blue / aa, aa / (radius * 2 + 1)) : 0;
+            });
+            old = move(result);
+        }
+        im.each(box, [&](int x, int y, P& p) {
+            if (doc.sel.has(x, y))
+                p = old.get(x, y);
+        });
+        commit();
+        return;
+    }
+    im.each(box, [&](int x, int y, P& p) {
+        if (!doc.sel.has(x, y))
+            return;
+        int al = a(p), l = lum(p);
+        P q = p;
+        if (id == HSL) {
+            double h = 0, s, val;
+            toHSV(p, h, s, val);
+            q = hsv(h + u, clamp(s * (1 + v / 100.), 0., 1.), clamp(val + w * .01, 0., 1.));
+        } else if (id == GREY)
+            q = gray(l);
+        else if (id == NEG)
+            q = ~p;
+        else if (id == SEPIA)
+            q = rgb(sat(rnd(1.17 * l + 12)), sat(rnd(1.02 * l)), sat(rnd(.79 * l)));
+        else if (id == THRESH)
+            q = gray(l >= u ? 255 : 0);
+        else if (id == MOSAIC) {
+            q = get(x / u * u + u / 2, y / u * u + u / 2);
+            al = a(q);
+        } else {
+            int noise = 0;
+            if (id == NOISE) {
+                seed = 1664525 * seed + 1013904223;
+                noise = int((seed >> 8) % (u * 2 + 1)) - u;
+            }
+            auto channel = [&](int shift) {
+                auto val = [&](int i, int j) { return int((get(i, j) >> shift) & 255); };
+                int t = (p >> shift) & 255;
+                switch (id) {
+                case LIGHT:
+                    return sat(rnd((t - 127.5) * ((101. + v) / (101. - v)) + 127.5 + u * 2.55));
+                case LEVEL:
+                    return sat(rnd(255 * pow(clamp((t - u) / double(v - u), 0., 1.), 100. / w)));
+                case POSTER:
+                    return rnd(rnd(t * (u - 1) / 255.) * 255. / (u - 1));
+                case NOISE:
+                    return sat(t + noise);
+                case EMBOSS:
+                    return sat(128 + t - val(x - 1, y - 1));
+                default: {
+                    int k = t * 4 - val(x - 1, y) - val(x + 1, y) - val(x, y - 1) - val(x, y + 1);
+                    return sat(id == EDGE ? abs(k) : t + k * u / 100);
+                }
+                }
+            };
+            q = rgb(channel(16), channel(8), channel(0));
+        }
+        p = alpha(ink(q), al);
+    });
+    commit();
+}

@@ -1,0 +1,20 @@
+Native avatar: 1
+Window 2205x1425 layers=8 ws=23076864 peakWS=23076864 private=11898880 peakCommit=20221952
+Demo 2205x1425 layers=8 ws=29396992 peakWS=42446848 private=16756736 peakCommit=29859840
+Themes workspaces fold layer-drag header slider 2205x1425 layers=8 ws=33615872 peakWS=46620672 private=17219584 peakCommit=30265344
+Native new document dialog 2205x1425 layers=8 ws=34476032 peakWS=46620672 private=17264640 peakCommit=30265344
+Interact 2205x1425 layers=9 ws=34508800 peakWS=46620672 private=17735680 peakCommit=30265344
+Curves and balance 2205x1425 layers=9 ws=34705408 peakWS=47722496 private=17391616 peakCommit=30470144
+Resize rotate handles 2205x1425 layers=9 ws=34738176 peakWS=47722496 private=17391616 peakCommit=30470144
+4K 1446x1008 layers=1 ws=33193984 peakWS=47722496 private=15806464 peakCommit=30470144
+4K paint export 1446x1008 layers=2 ws=33243136 peakWS=47722496 private=15839232 peakCommit=30470144
+65 actions 1446x1008 layers=2 ws=34267136 peakWS=47722496 private=16994304 peakCommit=30470144
+HARD_WS=1 HARD_PRIVATE=1
+Windows open dialog 1446x1008 layers=2 ws=81522688 peakWS=86843392 private=30605312 peakCommit=64659456
+Windows export dialog 1446x1008 layers=2 ws=82231296 peakWS=87658496 private=31637504 peakCommit=65540096
+36MP initial 1446x1008 layers=1 ws=81862656 peakWS=87658496 private=30670848 peakCommit=65540096
+36MP two layers export 1446x1008 layers=2 ws=81825792 peakWS=87658496 private=30605312 peakCommit=65540096
+36MP reopen 1446x1008 layers=1 ws=82055168 peakWS=87658496 private=30838784 peakCommit=65540096
+36MP 36 layers metadata 1446x1008 layers=36 ws=88309760 peakWS=89743360 private=37429248 peakCommit=65540096
+Cancel unsaved close 1446x1008 layers=36 ws=88391680 peakWS=89743360 private=37457920 peakCommit=65540096
+PASS

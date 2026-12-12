@@ -1,0 +1,15 @@
+WS hard limit: 1  private hard limit: 1
+startup                      ws=9273344 peakWS=9273344 private=10997760 peakCommit=10997760
+8 layers 1440x960            ws=18825216 peakWS=18825216 private=11026432 peakCommit=11026432
+PSD and PNG export           ws=19783680 peakWS=20254720 private=11157504 peakCommit=11669504
+PSD round trip               ws=19980288 peakWS=20254720 private=11239424 peakCommit=11669504
+brush mask undo PSD          ws=20160512 peakWS=20275200 private=11657216 peakCommit=11669504
+resize 4K                    ws=20164608 peakWS=20299776 private=11259904 peakCommit=11669504
+4K png jpg export            ws=20393984 peakWS=20713472 private=11354112 peakCommit=11808768
+4K jpeg open                 ws=20463616 peakWS=20889600 private=11296768 peakCommit=11808768
+4K png open                  ws=20467712 peakWS=20889600 private=11673600 peakCommit=11808768
+4K 13 layers                 ws=21311488 peakWS=21311488 private=12587008 peakCommit=12587008
+4K filters undo redo         ws=21630976 peakWS=21630976 private=12910592 peakCommit=12910592
+4K 13 layers export          ws=21643264 peakWS=21819392 private=12898304 peakCommit=12910592
+rotate text bmp tif          ws=22188032 peakWS=23072768 private=12156928 peakCommit=13430784
+PASS

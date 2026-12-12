@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>界面对比与快速上手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#141815;color:#ebecf3;font:16px/1.85 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}main{max-width:1090px;margin:auto;padding:42px 5% 84px}header{display:flex;align-items:center;gap:12px;color:#faf8f1;font-weight:600}header svg{width:40px;fill:#faf8f1}header span{margin-left:auto;font:14px Segoe UI;color:#aaaebe}h1{font-size:clamp(32px,5vw,48px);line-height:1.25;letter-spacing:-1px;margin:36px 0 12px}h2{font-size:24px;margin-top:40px}p{color:#c3c6d1;margin:8px 0}strong{color:#f4f1ff}img{margin:20px auto 0;width:100%;display:block;border:1px solid #3f434e;border-radius:13px}kbd{background:#313931;color:#ebf4eb;border:1px solid #50515f;border-radius:5px;padding:2px 7px;white-space:nowrap;font:14px/2 "Segoe UI",sans-serif}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:14px;margin-top:25px}section{background:#252b26;border-radius:14px;padding:20px}section b{color:#bce7bd}table{width:100%;text-align:left;border-collapse:collapse}td{border-bottom:1px solid #39413a;padding:10px 8px;vertical-align:top}td:first-child{width:37%;color:#bce7bd}aside{border-left:3px solid #bce7bd;background:#252b26;padding:13px 19px;margin:23px 0;border-radius:0 10px 10px 0}li{color:#c2c6d2;margin:8px 0}footer{color:#989fb3;font-size:13px;margin-top:35px;border-top:1px solid #39413a;padding-top:15px}
+.looks {margin-top:28px}.looks input{position:absolute;opacity:0;pointer-events:none}.looks label{border-radius:10px;cursor:pointer;background:#252b26;color:#c0c9c1;display:inline-block;padding:8px 18px;margin:0 4px 12px 0;font-size:15px}
+.looks input:focus-visible+label{outline:3px solid #faf8f1}.looks input:checked+label{background:#bce7bd;color:#163322;font-weight:600}
+.looks figure{display:none;margin:0}.looks img{margin:12px 0;border-color:#384038}.looks figure p{padding:2px 0}
+#s1:checked~.p1,#s2:checked~.p2,#s3:checked~.p3{display:block}
+@media(max-width:670px){.looks label{font-size:14px;padding:6px 11px}}
+</style>
+<main>
+<header><svg viewBox="0 0 1024 957"><g transform="translate(-57.3023 -79.6279) scale(11.1628)"><path fill-rule="evenodd" d="M8 10H86L55 41L38 26L26 38L8 22Z M8 39L28 57L39 46L58 64L35 90H8Z M65 45L94 16V39L79 54L94 67V90H51L73 65L55 49Z"/></g></svg><span>1.1.0　/　Windows x64</span></header>
+<h1>选择适合你的工作区</h1>
+<p>下方可以切换查看实机截图。打开 <strong>图像编辑器.exe</strong>，在右上角选择布局，右下角选择配色。三种配色与三种布局可自由组合，关闭后会记住选择。</p>
+<div class="looks">
+<input id="s1" name="view" type="radio" checked><label for="s1">深松 · 标准</label>
+<input id="s2" name="view" type="radio"><label for="s2">暖白 · 修图</label>
+<input id="s3" name="view" type="radio"><label for="s3">石墨 · 专注</label>
+<figure class="p1"><p>适合绘画与合成。颜色、混合模式和图层同时可见。点击颜色框旁的箭头可以收起色板。</p><a href="images/standard.png"><img src="images/standard.png" alt="深松色标准工作区实机截图"></a></figure>
+<figure class="p2"><p>适合照片调整。右上方展示合成画面的采样亮度直方图，下面的六个快捷入口作用于当前图层或蒙版。</p><a href="images/photo.png"><img src="images/photo.png" alt="暖白色修图工作区实机截图"></a></figure>
+<figure class="p3"><p>适合检查构图或放大查看细节。两侧面板收起，顶部仍能调画笔。按 Tab 回到之前的工作区。</p><a href="images/focus.png"><img src="images/focus.png" alt="石墨色专注工作区实机截图"></a></figure>
+</div>
+<p><kbd>F6</kbd> 切换配色　 <kbd>F7</kbd> 切换布局　 <kbd>Tab</kbd> 进入或退出专注模式。配色只改变界面，不影响图片和导出结果。</p>
+<div class="grid">
+<section><b>01　打开与置入</b><p><kbd>Ctrl + N</kbd> 新建画布，<kbd>Ctrl + O</kbd> 打开本地图片。要把另一张图放到当前画布，按 <kbd>Ctrl + Shift + O</kbd> 或按住 Shift 拖入文件。</p></section>
+<section><b>02　试着移动飞鸟</b><p>选中右侧“飞鸟”层，按 <kbd>V</kbd>，拖动图像即可移动。拖角点等比缩放，拖上方圆点旋转，按住 Shift 以 15° 为间隔旋转。</p></section>
+<section><b>03　保存与导出</b><p><kbd>Ctrl + S</kbd> 保存分层 PSD。<kbd>Ctrl + Shift + E</kbd> 导出合成图片。PNG 保留透明背景，JPEG 和 BMP 将透明区铺白。</p></section>
+</div>
+<h2>跟着做一次　/　晚霞与飞鸟</h2>
+<p>打开「文件 → 打开分层示例」，在右侧选中「飞鸟」。按 <kbd>V</kbd>，把鸟群往右下拖到落日前。用方向键微调，点图看大图。</p>
+<a href="images/birds.png"><img loading="lazy" src="images/birds.png" alt="移动工具的变换框已移至太阳前方"></a>
+<p style="margin-top:24px">按 <kbd>B</kbd> 离开移动工具，点右上角「修图」。滚到图层列表底部，选中「暮色 · 天光」。按 <kbd>Ctrl + M</kbd>，点中间调右侧数字，把 128 改成 160。点击「查看原图」来回比较，按 <kbd>Enter</kbd> 应用。</p>
+<a href="images/curves.png"><img loading="lazy" src="images/curves.png" alt="曲线调整面板，阴影 64、中间调 160、高光 192"></a>
+<aside>按 Tab 检查构图。用 Ctrl + S 保存「晚霞.psd」，留着下次继续修改。用 Ctrl + Shift + E 导出「晚霞.png」，这份适合分享。</aside>
+<h2>常用操作</h2>
+<table>
+<tr><td>画布导航</td><td>滚轮围绕指针缩放，空格加拖动或鼠标中键平移。<kbd>Ctrl + 0</kbd> 适合窗口，<kbd>Ctrl + 1</kbd> 实际像素，<kbd>Tab</kbd> 隐藏面板。像素网格可在视图菜单开启，700% 起显示。</td></tr>
+<tr><td>图层与蒙版</td><td>右侧拖动图层可改变顺序。双击图层改名，右键展开操作，滚轮浏览更多图层。点击不透明度数字可精确输入百分比。<kbd>Ctrl + Shift + N</kbd> 新建，<kbd>Ctrl + J</kbd> 复制整层或选区，<kbd>Ctrl + E</kbd> 向下合并。选好区域后添加蒙版，黑色隐藏、白色显示。单击图像缩略图退出蒙版编辑。</td></tr>
+<tr><td>选择与裁剪</td><td><kbd>M</kbd> 矩形，<kbd>O</kbd> 椭圆，<kbd>L</kbd> 套索，<kbd>W</kbd> 魔棒。<kbd>Ctrl + A</kbd> 全选，<kbd>Ctrl + D</kbd> 取消，<kbd>Ctrl + Shift + I</kbd> 反选。<kbd>C</kbd> 拖出裁剪范围，按 Enter 确定或 Esc 取消。</td></tr>
+<tr><td>绘画与修图</td><td><kbd>B</kbd> 画笔，<kbd>E</kbd> 橡皮，<kbd>[</kbd> 和 <kbd>]</kbd> 调笔径，Alt 单击取色。<kbd>S</kbd> 仿制图章模式下，Alt 单击当前图层指定源点，再拖动绘制。<kbd>I</kbd> 吸管，<kbd>X</kbd> 交换前景背景色，<kbd>D</kbd> 恢复黑白。</td></tr>
+<tr><td>填充与形状</td><td><kbd>G</kbd> 油漆桶，<kbd>U</kbd> 线性或径向渐变，<kbd>K</kbd> 直线，<kbd>R</kbd> 矩形，<kbd>Y</kbd> 椭圆。按住 Shift 约束形状比例或直线方向。<kbd>T</kbd> 单击放置文字，输入 <kbd>\n</kbd> 换行。文字会生成独立的像素图层。</td></tr>
+<tr><td>调整与变换</td><td><kbd>Ctrl + T</kbd> 输入精确变换值，<kbd>Ctrl + Alt + I</kbd> 修改图像大小，<kbd>Ctrl + Alt + C</kbd> 调整画布。移动、置入、变换时，超出画布的部分会被裁掉，建议先扩大画布或复制图层。</td></tr>
+<tr><td>颜色与滤镜</td><td><kbd>Ctrl + L</kbd> 色阶，<kbd>Ctrl + M</kbd> 三点曲线，<kbd>Ctrl + U</kbd> 色相与饱和度，<kbd>Ctrl + B</kbd> 色彩平衡，<kbd>Ctrl + I</kbd> 反相。滑块调节时可查看原图，Enter 应用，Esc 取消。滤镜菜单另有模糊、锐化、浮雕、马赛克、杂色等。</td></tr>
+<tr><td>恢复与记录</td><td><kbd>Ctrl + Z</kbd> 撤销，<kbd>Ctrl + Shift + Z</kbd> 重做。点击“历史”跳回某一步。最多保留 40 步，复杂工程会提前释放旧记录。没有自动恢复，请及时保存。</td></tr>
+</table>
+<h2>文件兼容性</h2>
+<aside>复杂 PSD 请保留原件。打开外部 PSD 后首次保存会建议使用副本名。确认文件名和位置后再保存。导出合成图片不会替代保存工程。</aside>
+<p>适合常见 8 位 RGB 图片。可读写 PNG、JPEG、BMP、TIFF，读取 GIF 第一帧。其他格式能否打开取决于系统本地解码器。作品以 8 位颜色处理，照片的 EXIF、ICC 等原始元数据不会保留。</p>
+<p>支持 8 位 RGB 的普通像素 PSD、图层不透明度、可见性、12 种混合模式、灰度蒙版及中文图层名。支持原始或 RLE 通道，写入为无损 RLE。复杂 PSD 可能只读出合成预览、缺少效果或无法打开。无原生可编辑文字、图层组、智能对象、调整图层、矢量路径、插件、相机 RAW 工作流和 CMYK 印刷校色。</p>
+<h2>内存和暂存盘</h2>
+<ul>
+<li>单击底部的内存数字，查看进程工作集、峰值、私有提交量和 Windows 的限制状态。小绿点表示两项限制都已启用，黄色表示至少一项不可用。</li>
+<li>程序请求 92 MB 工作集上限与 88 MB 私有提交上限。这两个指标有重叠，不能相加。按 1 MB 等于 1,000,000 字节显示。读数仅对应本进程，不包含操作系统文件缓存等额外开销。</li>
+<li>单画布最多 3600 万像素、单边不超过 16384 像素，最多 40 层。图层按需分页到 Windows 临时目录，暂存文件上限为 2 GiB，退出释放。复杂工程受总数据量限制，无法保证各项上限同时达到。</li>
+<li>为控制内存，大于 350 万像素的复制会优先保存在内部剪贴板。大图的变换、滤镜或保存可能需要等候。压力较大时可以先保存、清空历史或合并不再单独编辑的图层。</li>
+</ul>
+<footer>无需联网或安装。按 F1 查看帮助。外观偏好保存在 %LOCALAPPDATA%\LocalImageEditor.ui.ini。</footer>
+</main></html>
