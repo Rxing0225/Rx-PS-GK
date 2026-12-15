@@ -8,6 +8,11 @@ if not exist build mkdir build
 set "target=Editor"
 set "flags="
 if "%~1"=="" goto compile
+if /i "%~1"=="commercial" (
+    set "target=CommercialTest"
+    set "flags=/DMZ_GUI_TEST /DMZ_COMMERCIAL_TEST"
+    goto compile
+)
 if /i "%~1"=="test" (
     set "target=CoreTest"
     set "flags=/DMZ_TEST"
@@ -38,7 +43,7 @@ if /i "%~1"=="guide" (
     set "flags=/DMZ_GUI_TEST /DMZ_GUIDE"
     goto compile
 )
-echo Usage: build.cmd [test^|ui^|studio^|guide^|perf^|review]
+echo Usage: build.cmd [test^|ui^|studio^|guide^|perf^|review^|commercial]
 exit /b 2
 
 :compile

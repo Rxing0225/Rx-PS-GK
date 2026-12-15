@@ -17,44 +17,57 @@ void changed(bool refit = false) {
     titleBar();
     refresh();
 }
-// Never replace the original when an unsupported PSD required a lossy fallback.
-Str protectedPSD;
+#include "recovery.h"
+#include "documents.h"
 bool originalDocument(const Str& path) {
-    if (protectedPSD.empty())
-        return false;
-    if (_wcsicmp(path.c_str(), protectedPSD.c_str()) == 0)
+    int other = findTab(path);
+    if (sameDocument(path, protectedPSD) || (other >= 0 && other != activeTab))
         return true;
-    auto identify = [](const Str& name, BY_HANDLE_FILE_INFORMATION& info) {
-        HANDLE h = CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-            return false;
-        bool ok = GetFileInformationByHandle(h, &info) != 0;
-        CloseHandle(h);
-        return ok;
-    };
-    BY_HANDLE_FILE_INFORMATION a{}, b{};
-    return identify(protectedPSD, a) && identify(path, b) &&
-           a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
-           a.nFileIndexLow == b.nFileIndexLow;
+    for (int i = 0; i < tabCount; ++i)
+        if (i != activeTab && sameDocument(path, tabs[i].protectedPath))
+            return true;
+    return false;
+}
+bool protectedExport(const Str& path) {
+    return originalDocument(path) || sameDocument(path, project);
 }
 #include "studio_ui.h"
-bool saveProject(bool as = false) {
-    bool master = studio::special(doc) || ext(project) == L".rxp" || ext(origin) == L".rxp";
-    auto path = as || project.empty() || (master && ext(project) != L".rxp") ? pathDialog(master ? 3 : 1)
-                                                                             : project;
-    if (path.empty())
-        return false;
-    check(!originalDocument(path), L"原 PSD 含无法完整保留的内容，请选择另一个文件名。");
+void writeWithBackup(const Str& path, const FileRevision& revision, FileRevision* written = nullptr) {
+    check(revision.state != FileRevision::Unavailable, L"无法读取目标信息，请选择其他工程文件名。");
+    // The save dialog explicitly confirms a replacement, including Save As to an existing project.
+    if (revision.state == FileRevision::Present) {
+        auto backup = path + L".previous." + uniqueSuffix() + ext(path);
+        check(!sameDocument(path, backup) && findTab(backup) < 0, L"备份位置与已打开的文档冲突。");
+        safeReplace(backup, [&](const Str& tmp) {
+            check(CopyFileW(path.c_str(), tmp.c_str(), FALSE), L"无法创建上一版备份，当前工程未覆盖。");
+            check(sameRevision(revision, fileRevision(path)), projectConflict);
+        }, true);
+    }
+    saveFile(path, 92, nullptr, &revision, written);
+}
+bool saveProjectAsPath(const Str& path) {
+    check(!originalDocument(path), L"此路径是导入原件或其他打开的文档，请选择另一个文件名。");
+    auto revision = fileRevision(path);
+    if (sameDocument(path, project)) {
+        check(sameRevision(projectRevision, revision), projectConflict);
+        if (!dirty())
+            return true;
+    }
     SetCursor(LoadCursor(nullptr, IDC_WAIT));
-    saveFile(path);
+    writeWithBackup(path, revision, &projectRevision);
     project = path;
     origin = path;
+    rememberFile(path);
     saved = doc.id;
+    recovery::active.clearOwned();
     notice(L"已保存分层工程    " + leaf(path));
     titleBar();
     return true;
+}
+bool saveProject(bool as = false) {
+    auto path = as || project.empty() || (studio::special(doc) && ext(project) != L".rxp")
+                    ? pathDialog(3) : project;
+    return !path.empty() && saveProjectAsPath(path);
 }
 bool replaceDoc() {
     if (!dirty())
@@ -64,18 +77,195 @@ bool replaceDoc() {
 }
 void fresh(Doc d, Str name) {
     install(move(d), name);
+    projectRevision = {};
     protectedPSD.clear();
-    srcX = -1;
+    compatibilityReport.clear();
+    studio::proofRaster.off();
+    srcX = srcY = -1;
     scrollY = 0;
     historyTab = false;
     changed(true);
 }
-void openPath(Str path, bool asLayer = false, bool asObject = false) {
-    if (path.empty() || (!asLayer && !replaceDoc()))
+void storeTab(int index) noexcept {
+    auto& slot = tabs[index];
+    slot.data = move(doc);
+    slot.undoSteps.swap(past);
+    slot.redoSteps.swap(future);
+    slot.path.swap(project);
+    slot.source.swap(origin);
+    slot.protectedPath.swap(protectedPSD);
+    slot.report.swap(compatibilityReport);
+    slot.projectRevision = projectRevision;
+    slot.savedVersion = saved;
+    slot.scroll = scrollY;
+    slot.stampX = srcX;
+    slot.stampY = srcY;
+    slot.showHistory = historyTab;
+    slot.scale = zoom;
+    slot.panX = ox;
+    slot.panY = oy;
+    slot.recovery.swap(recovery::active);
+}
+void restoreTab(int index, Grid cache, vector<unsigned char> validity) {
+    auto& slot = tabs[index];
+    doc = move(slot.data);
+    past.swap(slot.undoSteps);
+    future.swap(slot.redoSteps);
+    project.swap(slot.path);
+    origin.swap(slot.source);
+    protectedPSD.swap(slot.protectedPath);
+    compatibilityReport.swap(slot.report);
+    projectRevision = slot.projectRevision;
+    saved = slot.savedVersion;
+    scrollY = slot.scroll;
+    srcX = slot.stampX;
+    srcY = slot.stampY;
+    historyTab = slot.showHistory;
+    zoom = slot.scale;
+    ox = slot.panX;
+    oy = slot.panY;
+    recovery::active.swap(slot.recovery);
+    slot = {};
+    flat = move(cache);
+    valid.swap(validity);
+    studio::proofRaster.off();
+    movingLayer = overLayer = -1;
+    movingRow = holdingSpace = false;
+    xf.reset();
+    activeTab = index;
+    layout();
+}
+void switchTab(int index) {
+    if (index < 0 || index >= tabCount || index == activeTab || pending || drag || previewActive)
         return;
+    auto& next = tabs[index].data;
+    Grid cache(next.w, next.h);
+    vector<unsigned char> validity(cache.data.size());
+    storeTab(activeTab);
+    restoreTab(index, move(cache), move(validity));
+    changed();
+}
+bool reuseStartPage() { return tabCount == 1 && startPage && !dirty(); }
+void checkTabSpace() {
+    check(reuseStartPage() || tabCount < tabLimit, L"已打开 6 个文档，请先关闭一个标签。");
+}
+void newTab(Doc data, Str name, Str savedPath = {}, FileRevision revision = {}) {
+    checkTabSpace();
+    Grid cache(data.w, data.h);
+    vector<unsigned char> validity(cache.data.size());
+    if (!reuseStartPage()) {
+        storeTab(activeTab);
+        activeTab = tabCount++;
+    }
+    doc = move(data);
+    past.clear();
+    future.clear();
+    origin.swap(name);
+    project.swap(savedPath);
+    projectRevision = revision;
+    saved = doc.id = ++serial;
+    flat = move(cache);
+    valid.swap(validity);
+    protectedPSD.clear();
+    compatibilityReport.clear();
+    studio::proofRaster.off();
+    scrollY = 0;
+    srcX = srcY = -1;
+    historyTab = false;
+    startPage = false;
+    layout();
+    changed(true);
+}
+void closeTab() {
+    if (!replaceDoc())
+        return;
+    if (tabCount == 1) {
+        auto home = demo();
+        recovery::active.clearOwned();
+        fresh(move(home), L"分层示例");
+        startPage = true;
+        return;
+    }
+    const int old = activeTab;
+    int next = old == tabCount - 1 ? old - 1 : old + 1;
+    Grid cache(tabs[next].data.w, tabs[next].data.h);
+    vector<unsigned char> validity(cache.data.size());
+    recovery::active.clearOwned();
+    restoreTab(next, move(cache), move(validity));
+    for (int i = old; i + 1 < tabCount; ++i)
+        tabs[i] = move(tabs[i + 1]);
+    tabs[--tabCount] = {};
+    activeTab = min(old, tabCount - 1);
+    layout();
+    changed();
+}
+bool closeAllTabs() {
+    int previous = activeTab;
+    for (int i = 0; i < tabCount; ++i) {
+        if (i == activeTab ? !dirty() : tabs[i].data.id == tabs[i].savedVersion)
+            continue;
+        switchTab(i);
+        if (!replaceDoc()) {
+            switchTab(previous);
+            return false;
+        }
+    }
+    recovery::active.clearOwned();
+    for (int i = 0; i < tabCount; ++i)
+        tabs[i].recovery.clearOwned();
+    return true;
+}
+void copyLayerTo(int index) {
+    check(index >= 0 && index < tabCount && index != activeTab, L"请选择其他文档。");
+    auto& destination = tabs[index].data;
+    check(destination.w == doc.w && destination.h == doc.h, L"复制完整图层需要两个画布的尺寸相同。不同尺寸可用复制像素后粘贴。");
+    Layer layer = doc.layer();
+    layer.clipped = false;
+    layer.group.clear();
+    layer.groupHidden = false;
+    check(destination.layers.size() < 40, L"目标文档的图层数已达上限。");
+    switchTab(index);
+    beginEdit(L"跨文档复制图层");
+    doc.add(move(layer));
+    commit();
+    changed();
+}
+void writeWorkflowTemplate(const Str& path) {
+    check(ext(path) == L".rxpt", L"模板请用 .rxpt 扩展名。");
+    check(fileRevision(path).state == FileRevision::Missing, L"模板已存在或目标无法读取，请换一个文件名。");
+    safeReplace(path, [&](const Str& tmp) { studio::writeProject(tmp); }, true);
+}
+void openPath(Str path, bool asLayer = false, bool asObject = false) {
+    if (path.empty())
+        return;
+    path = absolutePath(path);
+    if (ext(path) == L".rxpt") {
+        check(!asLayer, L"请用文件菜单的“打开”从工作流模板新建文档。");
+        checkTabSpace();
+        SetCursor(LoadCursor(nullptr, IDC_WAIT));
+        auto data = studio::readProject(path);
+        newTab(move(data), stem(path) + L" - 模板副本.rxp");
+        protectedPSD = path;
+        saved = 0;
+        rememberFile(path);
+        changed();
+        return;
+    }
+    if (!asLayer) {
+        int existing = findTab(path);
+        if (existing >= 0) {
+            switchTab(existing);
+            return;
+        }
+        checkTabSpace();
+    }
     SetCursor(LoadCursor(nullptr, IDC_WAIT));
     bool psd = ext(path) == L".psd";
+    const bool nativeProject = !asLayer && ext(path) == L".rxp";
+    const auto revision = nativeProject ? fileRevision(path) : FileRevision{};
     Doc d = studio::load(path);
+    if (nativeProject && revision.state == FileRevision::Present)
+        check(sameRevision(revision, fileRevision(path)), L"读取期间工程文件发生变化，请重新打开。");
     if (asLayer && (asObject || studio::special(d) || ext(path) == L".rxp")) {
         studio::Object o;
         if (d.layers.size() == 1 && d.layer().img.obj && ext(path) != L".rxp" && !d.layer().mask.w &&
@@ -111,11 +301,27 @@ void openPath(Str path, bool asLayer = false, bool asObject = false) {
         place(move(im), stem(path));
         changed();
     } else {
-        fresh(move(d), path);
-        if ((psd && compatibility) || (studio::special(doc) && ext(path) != L".rxp"))
+        bool canOverwrite = nativeProject && revision.state == FileRevision::Present;
+        newTab(move(d), path, canOverwrite ? path : Str(), revision);
+        if (!canOverwrite)
             protectedPSD = path;
-        if (ext(path) == L".rxp")
-            project = path;
+        rememberFile(path);
+        if (psd) {
+            compatibilityReport = L"PSD · " + num(psdReport.bits) + L" 位 " +
+                                  (psdReport.mode == 4 ? L"CMYK" : L"RGB") +
+                                  L"\n嵌入 ICC · " + (psdReport.hasICC ? L"有" : L"未读到") +
+                                  L"\n读取方式 · " + (psdReport.fallback ? L"合成预览" : L"可读像素图层") +
+                                  L"\n已解码 ZIP 通道 · " + num(psdReport.zipChannels);
+            if (psdReport.groupMarkers || psdReport.clipLayers)
+                compatibilityReport += L"\n检测到的组标记 · " + num(psdReport.groupMarkers) +
+                                       L"\n检测到的剪贴图层 · " + num(psdReport.clipLayers);
+            if (psdReport.editableGroups)
+                compatibilityReport += L"\n单级穿透组 · 已核对合成，可继续编辑。";
+            if (psdReport.editableClipping)
+                compatibilityReport += L"\n剪贴关系 · 已按合成预览核对，可在 RXP 中继续编辑。";
+            if (psdReport.limited || psdReport.fallback)
+                compatibilityReport += L"\n部分编辑结构无法保留，请保留源 PSD。";
+        }
         if (doc.layer().img.obj) {
             tool = MOVE;
             holdingSpace = false;
@@ -135,6 +341,69 @@ void openPath(Str path, bool asLayer = false, bool asObject = false) {
         else
             notice(L"已载入 RGB 像素图层。首次保存默认另存副本。");
     }
+}
+bool recoveryTick() {
+    if (!autoRecoveryPreference || pending || drag || previewActive || (win && !IsWindowEnabled(win)))
+        return false;
+    bool wrote = false;
+    for (int i = 0; i < tabCount; ++i) {
+        const bool selected = i == activeTab;
+        const auto& data = selected ? doc : tabs[i].data;
+        auto& snapshot = selected ? recovery::active : tabs[i].recovery;
+        if (data.id == (selected ? saved : tabs[i].savedVersion)) {
+            snapshot.clearOwned();
+            continue;
+        }
+        wrote = recovery::write(snapshot, data, selected ? origin : tabs[i].source) || wrote;
+    }
+    return wrote;
+}
+void openRecovery() {
+    vector<recovery::Entry> files;
+    vector<Str> choices;
+    for (auto& file : recovery::entries()) {
+        if (!recovery::available(file.path))
+            continue;
+        SYSTEMTIME utc{}, local{};
+        FileTimeToSystemTime(&file.modified, &utc);
+        SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local);
+        wchar_t date[45]{};
+        swprintf_s(date, L"%04u-%02u-%02u %02u:%02u:%02u", unsigned(local.wYear), unsigned(local.wMonth),
+                   unsigned(local.wDay), unsigned(local.wHour), unsigned(local.wMinute), unsigned(local.wSecond));
+        auto name = stem(file.path);
+        if (auto pos = name.rfind(L" {"); pos != Str::npos)
+            name.resize(pos);
+        choices.push_back(Str(date) + L"  " + name);
+        files.push_back(move(file));
+        if (files.size() >= 64)
+            break;
+    }
+    if (choices.empty()) {
+        message(L"暂无可打开的恢复副本。");
+        return;
+    }
+    vector<Field> fields{{L"恢复副本", L"0", move(choices)}};
+    if (!form(L"打开崩溃恢复副本", fields, L"请核对画面，再保存为一个新的 RXP 工程。"))
+        return;
+    checkTabSpace();
+    const auto& file = files[number(fields[0].value, 0, int(files.size()) - 1)];
+    recovery::Snapshot snapshot;
+    snapshot.path = file.path;
+    snapshot.lock = recovery::hold(file.path);
+    check(snapshot.lock != INVALID_HANDLE_VALUE, L"该恢复文件正在使用。");
+    snapshot.revision = fileRevision(file.path);
+    check(snapshot.revision.state == FileRevision::Present, L"恢复副本已移动或无法读取。");
+    auto data = studio::readProject(file.path);
+    check(sameRevision(snapshot.revision, fileRevision(file.path)), L"读取时恢复副本发生变化，请重新选择。");
+    auto name = stem(file.path);
+    if (auto pos = name.rfind(L" {"); pos != Str::npos)
+        name.resize(pos);
+    newTab(move(data), name + L" - 已恢复.rxp");
+    protectedPSD = file.path;
+    saved = 0;
+    snapshot.version = doc.id;
+    recovery::active.swap(snapshot);
+    changed();
 }
 void switchLayout(int index, bool persist = true) {
     int oldCx = S(view.x + view.w / 2), oldCy = S(view.y + view.h / 2);
@@ -226,10 +495,179 @@ void setTool(int i) {
     tool = i;
     holdingSpace = false;
     notice(Str(toolNames[tool]) + L"     " + wchar_t(shortcuts[tool]));
+    if (tool == PEN_TOOL)
+        notice(L"单击加锚点，拖动拉出曲线，Ctrl 拖动移点，回车转为选区");
+    if (tool == HEAL)
+        notice(L"在像素层按 Alt 单击取样，再涂抹修复，保留目标透明度");
     if (tool == STAMP)
         notice(L"按住 Alt 单击设置仿制源，再拖动画笔");
 }
 void command(int id);
+template<class Item> void menuItems(int index, Item item) {
+    auto sep = [&]() { item(0, L"", false); };
+    switch (index) {
+    case 0:
+        item(NEW, L"新建…\tCtrl+N");
+        item(OPEN, L"打开…\tCtrl+O");
+        item(RECENT_FILES, L"最近打开…", !recentPaths.empty());
+        item(TAB_CLOSE, L"关闭当前文档\tCtrl+W");
+        item(TAB_COPY_LAYER, L"复制完整图层到其他文档…", tabCount > 1);
+        item(RECOVERY_LIST, L"打开崩溃恢复副本…");
+        item(RECOVERY_TOGGLE, L"自动保存恢复快照", true, autoRecoveryPreference);
+        item(PSD_REPORT, L"PSD 兼容性报告…", !compatibilityReport.empty());
+        item(PLACE, L"置入为图层…\tCtrl+Shift+O");
+        item(PLACESTUDIO, L"置入智能对象…\tCtrl+Alt+O");
+        item(DEMO, L"打开分层示例");
+        sep();
+        item(SAVE, L"保存工程…\tCtrl+S");
+        item(SAVEAS, L"另存分层工程…\tCtrl+Shift+S");
+        item(PRESERVE, L"保存 RXP 工程副本…");
+        item(SAVE_TEMPLATE, L"保存为工作流模板…");
+        item(PSD_STRUCTURE, L"导出 PSD 组与剪贴结构…", doc.hasGroups() || doc.hasClipping());
+        item(PSDEXPORT, L"导出 PSD 像素副本…");
+        item(MASTEROUT, L"导出母版…\tCtrl+Alt+E");
+        item(EXPORT, L"导出图像…\tCtrl+Shift+E");
+        item(BATCH_FOLDER, L"批量转换文件夹…");
+        item(BATCH_EXPORT, L"批量导出打开的文档…");
+        sep();
+        item(EXITAPP, L"退出\tAlt+F4");
+        break;
+    case 1:
+        item(COMMAND_SEARCH, L"搜索命令…\tCtrl+K");
+        item(UNDO, L"撤销\tCtrl+Z", !past.empty());
+        item(REDO, L"重做\tCtrl+Shift+Z", !future.empty());
+        sep();
+        item(CUT, L"剪切\tCtrl+X");
+        item(COPY, L"复制\tCtrl+C");
+        item(COPYALL, L"合并复制\tCtrl+Shift+C");
+        item(PASTE, L"粘贴为图层\tCtrl+V");
+        item(CLEAR, L"清除\tDel");
+        sep();
+        item(FILLFG, L"填充前景色\tAlt+Backspace");
+        item(FILLBG, L"填充背景色\tCtrl+Backspace");
+        item(TOOL + HEAL, L"修复画笔\tJ");
+        item(PERSPECTIVE, L"四角透视副本…");
+        item(TRANSFORM, L"自由变换…\tCtrl+T");
+        sep();
+        item(EMPTYHISTORY, L"清空历史记录");
+        break;
+    case 2:
+        item(COLORSET, L"色彩管理与位深…");
+        item(ASSIGNICC, L"指定智能对象 ICC…", bool(doc.layer().img.obj));
+        item(SEPARATE, L"创建 CMYK 分色副本…");
+        item(INKS, L"CMYK 分色调整…", doc.layer().img.obj && doc.layer().img.obj->input()->cmyk);
+        item(OBJINFO, L"文档与色彩信息…");
+        sep();
+        for (int i = 0; i <= THRESH; i++)
+            item(EFFECT + i, Str(effectNames[i]) + (i == LIGHT   ? L"…"
+                                                    : i == HSL   ? L"…\tCtrl+U"
+                                                    : i == LEVEL ? L"…\tCtrl+L"
+                                                    : i == NEG   ? L"\tCtrl+I"
+                                                                 : L""));
+        item(EFFECT + BALANCE, L"色彩平衡…\tCtrl+B");
+        item(EFFECT + CURVES, L"曲线…\tCtrl+M");
+        sep();
+        item(RESIZE, L"图像大小…\tCtrl+Alt+I");
+        item(CANVASSIZE, L"画布大小…\tCtrl+Alt+C");
+        item(CROPNOW, L"裁剪到选区", doc.sel.active());
+        sep();
+        item(CW, L"顺时针旋转 90°");
+        item(CCW, L"逆时针旋转 90°");
+        item(FLIPX, L"水平翻转");
+        item(FLIPY, L"垂直翻转");
+        break;
+    case 3:
+        item(ADD, L"新建图层\tCtrl+Shift+N");
+        item(MAKE_GROUP, L"所选图层编组…\tCtrl+G");
+        item(SELECT_GROUP, L"选中同组图层", !doc.layer().group.empty());
+        item(SHOW_GROUP, L"显示当前组", !doc.layer().group.empty(), !doc.layer().group.empty() && !doc.layer().groupHidden);
+        item(BREAK_GROUP, L"取消编组\tCtrl+Shift+G", !doc.layer().group.empty());
+        item(COLOR_OVERLAY, L"图层样式 · 颜色叠加…", !doc.layer().adjustsExposure() && !doc.layer().locked,
+             a(doc.layer().overlay) != 0);
+        item(ADD_EXPOSURE, L"新建曝光调整层…", doc.layers.size() < 40);
+        item(EDIT_EXPOSURE, L"编辑曝光调整…", doc.layer().adjustsExposure() && !doc.layer().locked);
+        item(DUP, L"复制图层或选区\tCtrl+J");
+        item(NATIVEFILL, L"新建浮点填充或渐变…");
+        item(MAKEOBJ, L"转换为智能对象", !doc.layer().img.obj);
+        item(GRADEOBJ, L"智能显影…\tCtrl+Enter", bool(doc.layer().img.obj));
+        item(REPLACEOBJ, L"替换智能对象内容…", bool(doc.layer().img.obj));
+        item(POPADJUST, L"移除最后一项智能调整",
+             doc.layer().img.obj && !doc.layer().img.obj->adjustments.empty());
+        item(RESETOBJ, L"还原源大小与显影", bool(doc.layer().img.obj));
+        item(COPYRASTER, L"创建 8 位像素副本", bool(doc.layer().img.obj));
+        item(EDITTYPE, L"编辑文字…\tCtrl+Enter", bool(doc.layer().img.type));
+        item(PARAGRAPH_SETTINGS, L"段落宽度与对齐…", bool(doc.layer().img.type) && !doc.layer().locked);
+        item(RASTERIZE, L"文字转为像素", bool(doc.layer().img.type));
+        item(RENAME, L"重命名…\tF2");
+        item(DEL, L"删除图层", doc.layers.size() > 1);
+        sep();
+        item(UP, L"上移图层\tCtrl+]", doc.cur + 1 < int(doc.layers.size()));
+        item(DOWN, L"下移图层\tCtrl+[", doc.cur > 0);
+        item(VIS, L"显示图层", true, doc.layer().visible);
+        item(LOCKL, L"锁定图层", true, doc.layer().locked);
+        sep();
+        item(MASK, L"添加蒙版", !doc.layer().mask.w);
+        item(APPLYMASK, L"应用蒙版和不透明度", doc.layer().mask.w != 0);
+        item(DELMASK, L"移除蒙版", doc.layer().mask.w != 0);
+        item(TOGGLE_CLIPPING, L"剪贴至下方基底", !doc.layer().locked && !doc.layer().adjustsExposure() &&
+                 (doc.cur > 0 || doc.layer().clipped),
+             doc.layer().clipped);
+        item(CENTERLAYER, L"图层居中", !doc.sel.active() && !doc.masking);
+        item(ALIGN_LAYERS, L"对齐与分布…", !doc.sel.active() && !doc.masking);
+        item(STAMPVISIBLE, L"盖印可见图层\tCtrl+Alt+Shift+E");
+        item(MERGE, L"向下合并\tCtrl+E", doc.cur > 0 && !doc.needsStackComposite());
+        item(FLATTEN, L"合并可见图层并丢弃隐藏层");
+        break;
+    case 4:
+        item(LOADALPHA, L"载入非透明像素\tCtrl+单击图层");
+        item(ALL, L"全选\tCtrl+A");
+        item(NONE, L"取消选择\tCtrl+D");
+        item(INVERSE, L"反选\tCtrl+Shift+I");
+        item(TOOL + PEN_TOOL, L"钢笔路径\tP");
+        item(PATH_SELECT, L"闭合路径转选区", doc.path.size() >= 3);
+        item(PATH_CLEAR, L"清空工作路径", !doc.path.empty());
+        item(COLOR_RANGE, L"颜色范围…");
+        item(REFINE_SELECTION, L"扩张或收缩选区…", doc.sel.active());
+        item(FEATHER_MASK, L"选区羽化为蒙版…", doc.sel.active() && !doc.layer().mask.w);
+        break;
+    case 5:
+        for (int i = BLUR; i <= POSTER; i++)
+            item(EFFECT + i, effectNames[i]);
+        break;
+    case 6:
+        item(FIT, L"适合窗口\tCtrl+0");
+        item(ACTUAL, L"实际像素\tCtrl+1");
+        item(PLUS, L"放大\tCtrl++");
+        item(MINUS, L"缩小\tCtrl+-");
+        sep();
+        item(PROOFRASTER, L"母版预览\tF8", true, studio::proofRaster.current());
+        item(PROOFSET, L"显示器与软打样…\tCtrl+Shift+P");
+        item(PROOFTOGGLE, L"校样颜色\tCtrl+P", true, studio::displayView && studio::displayView->proof);
+        item(GRID, L"像素网格（放大至 700%）", true, grid);
+        item(EDIT_GUIDES, L"参考线…");
+        item(SNAP_GUIDES, L"移动时吸附参考线", true, doc.snapGuides);
+        item(TOGGLEUI, L"专注画布\tTab", true, hideUI);
+        sep();
+        for (int i = 0; i < 3; i++)
+            item(WORK + i, Str(layoutLabels[i]) + L"工作区" + (i ? L"" : L"\tF7"), true, workspace == i);
+        sep();
+        for (int i = 0; i < 3; i++)
+            item(SKIN + i, Str(themeLabels[i]) + L"外观" + (i ? L"" : L"\tF6"), true, theme == i);
+        break;
+    case 7:
+        item(HELP, L"快速上手\tF1");
+        item(ABOUT, L"内存与版本");
+        break;
+    case 8:
+        for (int i = 0; i < modeCount; i++)
+            item(MODE + i, modes[i], true, doc.layer().mode == i);
+        break;
+    }
+}
+#include "workflow.h"
+#include "selection_workflow.h"
+#include "design_tools.h"
+#include "design_edits.h"
 struct MenuEntry {
     Str label, shortcut;
     bool enabled, active, divider;
@@ -289,131 +727,7 @@ void menu(int index, int x, int y) {
                            active, id == 0});
         AppendMenuW(m, MF_OWNERDRAW | (enabled ? 0 : MF_GRAYED), id, (LPCWSTR)&entries.back());
     };
-    auto sep = [&]() { item(0, L"", false); };
-    switch (index) {
-    case 0:
-        item(NEW, L"新建…\tCtrl+N");
-        item(OPEN, L"打开…\tCtrl+O");
-        item(PLACE, L"置入为图层…\tCtrl+Shift+O");
-        item(PLACESTUDIO, L"置入智能对象…\tCtrl+Alt+O");
-        item(DEMO, L"打开分层示例");
-        sep();
-        item(SAVE, L"保存工程…\tCtrl+S");
-        item(SAVEAS, L"另存分层工程…\tCtrl+Shift+S");
-        item(PRESERVE, L"保存 RXP 工程副本…");
-        item(PSDEXPORT, L"导出 PSD 像素副本…");
-        item(MASTEROUT, L"导出母版…\tCtrl+Alt+E");
-        item(EXPORT, L"导出图像…\tCtrl+Shift+E");
-        sep();
-        item(EXITAPP, L"退出\tAlt+F4");
-        break;
-    case 1:
-        item(UNDO, L"撤销\tCtrl+Z", !past.empty());
-        item(REDO, L"重做\tCtrl+Shift+Z", !future.empty());
-        sep();
-        item(CUT, L"剪切\tCtrl+X");
-        item(COPY, L"复制\tCtrl+C");
-        item(COPYALL, L"合并复制\tCtrl+Shift+C");
-        item(PASTE, L"粘贴为图层\tCtrl+V");
-        item(CLEAR, L"清除\tDel");
-        sep();
-        item(FILLFG, L"填充前景色\tAlt+Backspace");
-        item(FILLBG, L"填充背景色\tCtrl+Backspace");
-        item(TRANSFORM, L"自由变换…\tCtrl+T");
-        sep();
-        item(EMPTYHISTORY, L"清空历史记录");
-        break;
-    case 2:
-        item(COLORSET, L"色彩管理与位深…");
-        item(ASSIGNICC, L"指定智能对象 ICC…", bool(doc.layer().img.obj));
-        item(SEPARATE, L"创建 CMYK 分色副本…");
-        item(INKS, L"CMYK 分色调整…", doc.layer().img.obj && doc.layer().img.obj->input()->cmyk);
-        item(OBJINFO, L"文档与色彩信息…");
-        sep();
-        for (int i = 0; i <= THRESH; i++)
-            item(EFFECT + i, Str(effectNames[i]) + (i == LIGHT   ? L"…"
-                                                    : i == HSL   ? L"…\tCtrl+U"
-                                                    : i == LEVEL ? L"…\tCtrl+L"
-                                                    : i == NEG   ? L"\tCtrl+I"
-                                                                 : L""));
-        item(EFFECT + BALANCE, L"色彩平衡…\tCtrl+B");
-        item(EFFECT + CURVES, L"曲线…\tCtrl+M");
-        sep();
-        item(RESIZE, L"图像大小…\tCtrl+Alt+I");
-        item(CANVASSIZE, L"画布大小…\tCtrl+Alt+C");
-        item(CROPNOW, L"裁剪到选区", doc.sel.active());
-        sep();
-        item(CW, L"顺时针旋转 90°");
-        item(CCW, L"逆时针旋转 90°");
-        item(FLIPX, L"水平翻转");
-        item(FLIPY, L"垂直翻转");
-        break;
-    case 3:
-        item(ADD, L"新建图层\tCtrl+Shift+N");
-        item(DUP, L"复制图层或选区\tCtrl+J");
-        item(NATIVEFILL, L"新建浮点填充或渐变…");
-        item(MAKEOBJ, L"转换为智能对象", !doc.layer().img.obj);
-        item(GRADEOBJ, L"智能显影…\tCtrl+Enter", bool(doc.layer().img.obj));
-        item(REPLACEOBJ, L"替换智能对象内容…", bool(doc.layer().img.obj));
-        item(POPADJUST, L"移除最后一项智能调整",
-             doc.layer().img.obj && !doc.layer().img.obj->adjustments.empty());
-        item(RESETOBJ, L"还原源大小与显影", bool(doc.layer().img.obj));
-        item(COPYRASTER, L"创建 8 位像素副本", bool(doc.layer().img.obj));
-        item(EDITTYPE, L"编辑文字…\tCtrl+Enter", bool(doc.layer().img.type));
-        item(RASTERIZE, L"文字转为像素", bool(doc.layer().img.type));
-        item(RENAME, L"重命名…\tF2");
-        item(DEL, L"删除图层", doc.layers.size() > 1);
-        sep();
-        item(UP, L"上移图层\tCtrl+]", doc.cur + 1 < int(doc.layers.size()));
-        item(DOWN, L"下移图层\tCtrl+[", doc.cur > 0);
-        item(VIS, L"显示图层", true, doc.layer().visible);
-        item(LOCKL, L"锁定图层", true, doc.layer().locked);
-        sep();
-        item(MASK, L"添加蒙版", !doc.layer().mask.w);
-        item(APPLYMASK, L"应用蒙版和不透明度", doc.layer().mask.w != 0);
-        item(DELMASK, L"移除蒙版", doc.layer().mask.w != 0);
-        item(CENTERLAYER, L"图层居中", !doc.sel.active() && !doc.masking);
-        item(STAMPVISIBLE, L"盖印可见图层\tCtrl+Alt+Shift+E");
-        item(MERGE, L"向下合并\tCtrl+E", doc.cur > 0);
-        item(FLATTEN, L"合并可见图层并丢弃隐藏层");
-        break;
-    case 4:
-        item(LOADALPHA, L"载入非透明像素\tCtrl+单击图层");
-        item(ALL, L"全选\tCtrl+A");
-        item(NONE, L"取消选择\tCtrl+D");
-        item(INVERSE, L"反选\tCtrl+Shift+I");
-        break;
-    case 5:
-        for (int i = BLUR; i <= POSTER; i++)
-            item(EFFECT + i, effectNames[i]);
-        break;
-    case 6:
-        item(FIT, L"适合窗口\tCtrl+0");
-        item(ACTUAL, L"实际像素\tCtrl+1");
-        item(PLUS, L"放大\tCtrl++");
-        item(MINUS, L"缩小\tCtrl+-");
-        sep();
-        item(PROOFRASTER, L"母版预览\tF8", true, studio::proofRaster.current());
-        item(PROOFSET, L"显示器与软打样…\tCtrl+Shift+P");
-        item(PROOFTOGGLE, L"校样颜色\tCtrl+P", true, studio::displayView && studio::displayView->proof);
-        item(GRID, L"像素网格（放大至 700%）", true, grid);
-        item(TOGGLEUI, L"专注画布\tTab", true, hideUI);
-        sep();
-        for (int i = 0; i < 3; i++)
-            item(WORK + i, Str(layoutLabels[i]) + L"工作区" + (i ? L"" : L"\tF7"), true, workspace == i);
-        sep();
-        for (int i = 0; i < 3; i++)
-            item(SKIN + i, Str(themeLabels[i]) + L"外观" + (i ? L"" : L"\tF6"), true, theme == i);
-        break;
-    case 7:
-        item(HELP, L"快速上手\tF1");
-        item(ABOUT, L"内存与版本");
-        break;
-    case 8:
-        for (int i = 0; i < modeCount; i++)
-            item(MODE + i, modes[i], true, doc.layer().mode == i);
-        break;
-    }
+    menuItems(index, item);
     POINT p{x, y};
     ClientToScreen(win, &p);
     int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_RIGHTBUTTON, p.x, p.y,
@@ -483,6 +797,61 @@ void command(int id) {
         changed();
         return;
     }
+    if (id >= TAB_HIT && id < TAB_HIT + tabCount) {
+        switchTab(id - TAB_HIT);
+        return;
+    }
+    if (id >= TAB_X && id < TAB_X + tabCount) {
+        switchTab(id - TAB_X);
+        closeTab();
+        return;
+    }
+    if (id == TAB_CLOSE) {
+        closeTab();
+        return;
+    }
+    if (id == TAB_NEXT || id == TAB_PREV) {
+        switchTab((activeTab + tabCount + (id == TAB_NEXT ? 1 : -1)) % tabCount);
+        return;
+    }
+    if (id == RECOVERY_LIST) {
+        openRecovery();
+        return;
+    }
+    if (id == RECOVERY_TOGGLE) {
+        autoRecoveryPreference = !autoRecoveryPreference;
+        preferences(true);
+        notice(autoRecoveryPreference ? L"已开启自动保存恢复快照" : L"已暂停自动保存，现有快照保留");
+        return;
+    }
+    if (id == PSD_REPORT) {
+        if (!compatibilityReport.empty())
+            message(compatibilityReport);
+        return;
+    }
+    if (id == RECENT_FILES) {
+        if (recentPaths.empty())
+            return;
+        vector<Field> fields{{L"最近路径", L"0", recentPaths}};
+        if (form(L"最近打开", fields))
+            openPath(recentPaths.at(number(fields[0].value, 0, int(recentPaths.size()) - 1)));
+        return;
+    }
+    if (id == TAB_COPY_LAYER) {
+        if (tabCount < 2)
+            return;
+        vector<Str> names;
+        vector<int> indices;
+        for (int i = 0; i < tabCount; ++i)
+            if (i != activeTab) {
+                names.push_back(num(i + 1) + L"  " + tabTitle(i));
+                indices.push_back(i);
+            }
+        vector<Field> fields{{L"目标文档", L"0", move(names)}};
+        if (form(L"复制完整图层", fields, L"跨文档完整复制需要相同的画布尺寸。"))
+            copyLayerTo(indices.at(number(fields[0].value, 0, int(indices.size()) - 1)));
+        return;
+    }
     bool refit = false;
     auto layerOp = [&](Str name, auto fn) {
         beginEdit(name);
@@ -527,8 +896,12 @@ void command(int id) {
         color(swatches[id - SWATCH]);
     if (id >= EYE && id < EYE + 40)
         layerOp(L"切换图层可见性", [&]() {
-            auto& l = doc.layers.at(id - EYE);
-            l.visible = !l.visible;
+            int index = id - EYE;
+            bool next = !doc.layers.at(index).visible;
+            bool batch = doc.selected(index);
+            for (int i = 0; i < int(doc.layers.size()); ++i)
+                if (i == index || (batch && doc.selected(i)))
+                    doc.layers[i].visible = next;
         });
     if (id >= LAYER && id < LAYER + 40)
         doc.select(id - LAYER);
@@ -543,7 +916,7 @@ void command(int id) {
             undo();
         refit = true;
     }
-    if (id >= MODE && id < MODE + modeCount)
+    if (id >= MODE && id < MODE + modeCount && !doc.layer().adjustsExposure())
         layerOp(L"混合模式", [&]() { doc.layer().mode = id - MODE; });
     if (id >= EFFECT && id <= EFFECT + CURVES)
         doEffect(id - EFFECT);
@@ -610,18 +983,98 @@ void command(int id) {
     case COPYRASTER:
         studio::rasterCopy();
         break;
+    case PSD_STRUCTURE: {
+        check(doc.hasGroups() || doc.hasClipping(), L"请先编组或添加剪贴蒙版。");
+        structuredLayers(doc);
+        if (ask(L"输出 8 位 RGB 像素图层，保留支持的单级组与剪贴。智能源、色彩配置、路径和参考线请另存 RXP。继续？") != IDYES)
+            break;
+        auto path = pathDialog(6);
+        if (path.empty())
+            break;
+        check(!protectedExport(path), L"请选择不同于源文件和已打开工程的路径。");
+        safeReplace(path, [](const Str& tmp) {
+            writePSD(tmp, true);
+            auto result = readPSD(tmp);
+            check(!psdReport.fallback && result.layers.size() == doc.layers.size() &&
+                  result.hasGroups() == doc.hasGroups() && result.hasClipping() == doc.hasClipping(),
+                  L"未通过结构回读，请保存 RXP。");
+        });
+        notice(L"已导出并回读 PSD 结构副本");
+        break;
+    }
     case PSDEXPORT:
     case PRESERVE: {
-        if (id == PSDEXPORT && studio::special(doc) &&
+        if (id == PSDEXPORT && (doc.needsStackComposite() || doc.hasGroups()) &&
+            ask(L"此文档含组、样式、剪贴或曝光调整。导出的 PSD 将是单个 8 位合成图层。继续导出？") != IDYES)
+            break;
+        if (id == PSDEXPORT && !doc.needsStackComposite() && !doc.hasGroups() && studio::special(doc) &&
             ask(L"PSD 副本为 8 位 RGB，不包含智能对象源信息。继续导出？") != IDYES)
             break;
         auto path = pathDialog(id == PSDEXPORT ? 6 : 3);
         if (path.empty())
             break;
-        check(!originalDocument(path) && _wcsicmp(path.c_str(), project.c_str()),
+        check(!protectedExport(path),
               L"请选择其他文件名，保留原工程。");
-        saveFile(path);
-        notice(L"已导出分层副本    " + leaf(path));
+        if (id == PRESERVE)
+            writeWithBackup(path, fileRevision(path));
+        else
+            saveFile(path);
+        notice(L"已导出副本    " + leaf(path));
+        break;
+    }
+    case SAVE_TEMPLATE: {
+        if (ask(L"工作流模板将保留各图层、隐藏素材及完整文字。确认保存为可重复使用的模板？") != IDYES)
+            break;
+        auto path = pathDialog(7);
+        if (!path.empty()) {
+            writeWorkflowTemplate(path);
+            notice(L"已保存工作流模板    " + leaf(path));
+        }
+        break;
+    }
+    case EDIT_GUIDES:
+        configureGuides();
+        return;
+    case SNAP_GUIDES:
+        beginEdit(L"吸附参考线");
+        doc.snapGuides = !doc.snapGuides;
+        commit(false);
+        titleBar();
+        refresh();
+        return;
+    case ALIGN_LAYERS: {
+        vector<Field> f{{L"操作", L"0", {L"画布左边", L"画布水平居中", L"画布右边", L"画布上边",
+            L"画布垂直居中", L"画布下边", L"水平等距分布中心", L"竖直等距分布中心"}}};
+        if (form(L"对齐与分布", f, L"用 Shift 单击图层行选择范围。分布至少需要三层。"))
+            alignLayers(number(f[0].value, 0, 7));
+        break;
+    }
+    case COMMAND_SEARCH:
+        commandSearch();
+        return;
+    case BATCH_FOLDER:
+        folderDialog();
+        return;
+    case BATCH_EXPORT:
+        batchDialog();
+        return;
+    case COLOR_RANGE: {
+        vector<Field> f{{L"目标颜色", hex(fg)}, {L"RGB 距离", L"45"}};
+        if (form(L"颜色范围", f, L"全画布 sRGB 预览，忽略完全透明像素。距离 0 至 442。"))
+            selectColorRange(parseRGB(f[0].value), number(f[1].value, 0, 442));
+        break;
+    }
+    case REFINE_SELECTION: {
+        check(doc.sel.active(), L"请先建立选区。");
+        vector<Field> fields{{L"方向", L"0", {L"扩张", L"收缩"}}, {L"距离（像素）", L"1"}};
+        if (form(L"扩张或收缩选区", fields, L"使用方形邻域，超出画布的区域视作未选中。"))
+            refineSelection(number(fields[1].value, 1, 60), fields[0].value == L"1");
+        break;
+    }
+    case FEATHER_MASK: {
+        vector<Field> f{{L"羽化半径（像素）", L"12"}};
+        if (form(L"选区羽化为蒙版", f, L"在当前图层添加软边蒙版，保留原像素。"))
+            featherSelectionToMask(number(f[0].value, 1, 60));
         break;
     }
     case NEW: {
@@ -632,11 +1085,16 @@ void command(int id) {
                          L"0",
                          {L"sRGB", L"Display P3", L"线性 sRGB", L"CMYK · 系统配置", L"浏览 ICC…"}},
                         {L"输出位深", L"0", {L"8 位", L"16 位", L"32 位浮点"}}};
-        if (!form(L"新建画布", f, L"最大 3600 万像素，单边不超过 16384 px"))
+        vector<Str> presets;
+        for (auto& p : canvasPresets)
+            presets.push_back(p.label);
+        f.push_back({L"尺寸预设", L"0", move(presets)});
+        if (!form(L"新建画布", f, L"选中预设后以预设尺寸为准。"))
             break;
         Doc d;
-        d.w = number(f[0].value, 1, 16384);
-        d.h = number(f[1].value, 1, 16384);
+        const auto& preset = canvasPresets[number(f[5].value, 0, int(size(canvasPresets)) - 1)];
+        d.w = preset.width ? preset.width : number(f[0].value, 1, 16384);
+        d.h = preset.height ? preset.height : number(f[1].value, 1, 16384);
         dimensions(d.w, d.h);
         if (f[3].value != L"0" || f[4].value != L"0") {
             auto p = studio::choose(_wtoi(f[3].value.c_str()) + 1, studio::srgb());
@@ -649,8 +1107,8 @@ void command(int id) {
             d.layers.emplace_back(L"背景", d.w, d.h, k == 0 ? ~0u : k == 2 ? bg : gray(0));
         d.layers.emplace_back(L"图层 1", d.w, d.h);
         d.select(int(d.layers.size()) - 1);
-        if (replaceDoc())
-            fresh(move(d), L"");
+        newTab(move(d), L"");
+        saved = 0;
         break;
     }
     case OPEN:
@@ -658,8 +1116,7 @@ void command(int id) {
         openPath(pathDialog(0), id == PLACE);
         break;
     case DEMO:
-        if (replaceDoc())
-            fresh(demo(), L"分层示例");
+        newTab(demo(), L"分层示例");
         break;
     case SAVE:
     case SAVEAS:
@@ -669,7 +1126,7 @@ void command(int id) {
         auto path = pathDialog(2);
         if (path.empty())
             break;
-        check(!originalDocument(path), L"请保留原文件，选择其他导出位置。");
+        check(!protectedExport(path), L"请保留原文件和打开的工程，选择其他导出位置。");
         if (studio::special(doc) && ext(path) != L".tif" && ext(path) != L".tiff" &&
             ask(L"快速导出使用 8 位 sRGB 预览。要保留高精度请用「导出母版」。继续快速导出？") != IDYES)
             break;
@@ -774,12 +1231,82 @@ void command(int id) {
     case APPLYMASK:
         applyLayerMask();
         break;
+    case TOGGLE_CLIPPING:
+        check(!doc.layer().locked, L"请先解锁图层。");
+        check(!doc.layer().adjustsExposure(), L"曝光调整层影响下方合成。请使用蒙版限制范围。");
+        check(doc.cur > 0 || doc.layer().clipped, L"剪贴图层下方需要至少一个基底图层。");
+        layerOp(L"切换剪贴蒙版", [] { doc.layer().clipped = !doc.layer().clipped; });
+        break;
+    case ADD_EXPOSURE:
+    case EDIT_EXPOSURE: {
+        bool adding = id == ADD_EXPOSURE;
+        if (adding)
+            check(doc.layers.size() < 40, L"请先留出一个图层位置。");
+        else {
+            doc.editable(true);
+            check(doc.layer().adjustsExposure(), L"请选择曝光调整层。");
+        }
+        vector<Field> fields{{L"曝光 (EV × 100)", num(adding ? 0 : doc.layer().exposure)}};
+        if (!form(adding ? L"新建曝光调整层" : L"编辑曝光调整", fields,
+                  L"100 为增加一档曝光。蒙版和图层不透明度控制强度。"))
+            break;
+        int value = number(fields[0].value, -1200, 1200);
+        setExposure(value, adding);
+        historyTab = false;
+        break;
+    }
+    case MAKE_GROUP: {
+        vector<Field> fields{{L"组名", doc.layer().group}};
+        if (form(L"所选图层编组", fields, L"按名称组织，保留图层顺序。先选中同组图层可改组名。"))
+            assignGroup(fields[0].value);
+        break;
+    }
+    case SELECT_GROUP:
+    case SHOW_GROUP:
+    case BREAK_GROUP:
+        groupCommand(id);
+        break;
+    case COLOR_OVERLAY: {
+        P current = doc.layer().overlay;
+        vector<Field> fields{{L"颜色", hex(a(current) ? current : fg)},
+                             {L"强度 (%)", num(a(current) ? rnd(a(current)/2.55) : 100)}};
+        if (form(L"图层样式 · 颜色叠加", fields, L"输入六位十六进制色值，强度设为 0 可移除。"))
+            setOverlay(alpha(parseRGB(fields[0].value), rnd(number(fields[1].value, 0, 100)*2.55)));
+        break;
+    }
+    case PERSPECTIVE:
+        perspectiveDialog();
+        break;
+    case PATH_SELECT:
+        selectContour();
+        setTool(RECTSEL);
+        break;
+    case PATH_CLEAR:
+        if (!doc.path.empty())
+            layerOp(L"清空工作路径", [] { doc.path.clear(); });
+        break;
     case LOADALPHA:
         loadAlpha(doc.target(), doc.masking);
         break;
     case EDITTYPE:
         editTypeDialog(0, 0, true);
         break;
+    case PARAGRAPH_SETTINGS: {
+        doc.editable();
+        check(doc.layer().img.type != nullptr, L"请选择带 T 标识的文字图层。");
+        auto spec = *doc.layer().img.type;
+        vector<Field> settings{{L"文本框宽度 (px)", num(spec.paragraphWidth)},
+                               {L"段落对齐", num(spec.paragraphAlign), {L"左对齐", L"居中", L"右对齐"}},
+                               {L"附加字距 (px)", num(spec.tracking)}, {L"附加行距 (px)", num(spec.leading)}};
+        if (form(L"段落宽度与对齐", settings, L"字距 0–300，行距 0–1500。宽度为 0 只按手动换行。")) {
+            spec.tracking = number(settings[2].value, 0, 300);
+            spec.leading = number(settings[3].value, 0, 1500);
+            spec.paragraphWidth = number(settings[0].value, 0, 16384);
+            spec.paragraphAlign = spec.paragraphWidth ? number(settings[1].value, 0, 2) : 0;
+            setType(move(spec), true);
+        }
+        break;
+    }
     case RASTERIZE:
         doc.editable();
         if (doc.layer().img.type)
@@ -868,17 +1395,24 @@ void command(int id) {
             newMask();
         break;
     case DELMASK:
-        doc.editable();
+        doc.editable(true);
         layerOp(L"移除蒙版", []() {
             doc.layer().mask = {};
             doc.masking = false;
         });
         break;
     case LOCKL:
-        layerOp(L"锁定状态", []() { doc.layer().locked = !doc.layer().locked; });
-        break;
     case VIS:
-        layerOp(L"显示状态", []() { doc.layer().visible = !doc.layer().visible; });
+        layerOp(id == LOCKL ? L"锁定状态" : L"显示状态", [&]() {
+            bool next = id == LOCKL ? !doc.layer().locked : !doc.layer().visible;
+            for (int i = 0; i < int(doc.layers.size()); ++i)
+                if (doc.selected(i)) {
+                    if (id == LOCKL)
+                        doc.layers[i].locked = next;
+                    else
+                        doc.layers[i].visible = next;
+                }
+        });
         break;
     case ALL:
         doc.sel = {doc.area()};
@@ -907,6 +1441,7 @@ void command(int id) {
         switchLayout(hideUI ? prevWorkspace : 2);
         return;
     case MODES:
+        check(!doc.layer().adjustsExposure(), L"曝光调整层使用正常模式。");
         menu(8, S(modeAnchor.x), S(modeAnchor.bottom() + 3));
         return;
     case LAYERS:
@@ -958,25 +1493,22 @@ void command(int id) {
     case FONTSIZE:
         fontSize = input(L"字号 (px)", fontSize, 1, 1500);
         break;
-    case FONTNAME: {
-        vector<Field> f{{L"系统字体名", typeface}};
-        if (form(L"字体", f, L"例如 微软雅黑、宋体、Arial、Georgia。") && !f[0].value.empty())
-            typeface = f[0].value;
+    case FONTNAME:
+        chooseTextFont(typeface, fontSize, bold);
         break;
-    }
     case BOLD:
         bold = !bold;
         break;
     case HELP:
         message(
-            L"快速上手\n\nF6 切换配色，F7 切换工作区，Tab "
+            L"快速上手\n\nCtrl+K 搜索命令，Ctrl+Tab 切换文档，Ctrl+W 关闭标签。\n\nF6 切换配色，F7 切换工作区，Tab "
             L"切换专注。\n可拖动图层排序，右下角有三种外观。\n\nCtrl+N 新建，Ctrl+O "
             L"打开，Ctrl+Shift+O 置入。\nCtrl+S 保存分层工程，Ctrl+Shift+E "
             L"导出图片。\nCtrl+Alt+E 导出母版，F8 预览，Ctrl+P 打样。\n双击 S 缩略图显影，按 I 后 Shift "
             L"单击查看通道。\n\n滚轮缩放，空格拖动，Ctrl+0 适合窗口，Tab 隐藏面板。\nB 画笔，E "
             L"橡皮，方括号调笔径，Alt 单击取色。\nV 移动，M 框选，L 套索，W 魔棒，C 裁剪后按 "
             L"Enter。\nT 添加文字，Ctrl+Enter 编辑文字，S "
-            L"仿制图章。\nCtrl+单击图层载入非透明像素，Ctrl+Alt+Shift+E 盖印。\nCtrl+J "
+            L"仿制图章。\nJ 修复，P 钢笔，Ctrl+G 编组。Ctrl+单击缩略图载入非透明像素，Ctrl+Alt+Shift+E 盖印。\nCtrl+J "
             L"复制图层或选区，Ctrl+D "
             L"取消选择。\n\n图层双击改名，右键有更多操作。蒙版用黑色隐藏、白色显示。\nCtrl+Z "
             L"撤销，Ctrl+Shift+Z 重做。支持拖入图片文件。");
@@ -986,7 +1518,7 @@ void command(int id) {
         auto mb = [](uint64_t v) {
             return num(int(v / 1000000)) + L"." + num(int(v / 100000 % 10)) + L" MB";
         };
-        message(L"Windows x64   /   本地离线版    2.0.0\n\n当前工作集     " + mb(workingSet) +
+        message(L"Windows x64   /   本地离线版    2.1.0\n\n当前工作集     " + mb(workingSet) +
                 L"\n峰值工作集     " + mb(peakWS) + L"\n当前私有提交  " + mb(priv) +
                 L"\n峰值提交量     " + mb(peakPriv) + L"\n\n92 MB 工作集上限     " +
                 (hardWS ? L"已启用" : L"不可用") + L"\n88 MB 提交量上限     " +

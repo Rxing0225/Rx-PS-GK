@@ -60,7 +60,8 @@ Doc readBitmap(const Str& path) {
     }
     return d;
 }
-void writeBitmap(Str path, Str suffix, int quality) {
+void writeBitmap(Str path, Str suffix, int quality, const Doc* isolated = nullptr) {
+    const Doc& image = isolated ? *isolated : doc;
     bool jpg = suffix == L".jpg" || suffix == L".jpeg", bmp = suffix == L".bmp",
          tif = suffix == L".tif" || suffix == L".tiff";
     check(jpg || bmp || tif || suffix == L".png", L"导出扩展名应为 .png、.jpg、.bmp 或 .tif。");
@@ -86,27 +87,35 @@ void writeBitmap(Str path, Str suffix, int quality) {
         ok(opts->Write(1, &prop, &v));
     }
     ok(frame->Initialize(opts));
-    ok(frame->SetSize(doc.w, doc.h));
+    ok(frame->SetSize(image.w, image.h));
     ok(frame->SetResolution(96, 96));
     WICPixelFormatGUID fmt = jpg || bmp ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
     auto want = fmt;
     ok(frame->SetPixelFormat(&fmt));
     check(fmt == want, L"编码器不支持这个像素格式。");
-    bake();
-    vector<P> row(doc.w);
-    vector<BYTE> buf(doc.w * 3);
-    for (int y = 0; y < doc.h; y++) {
-        flat.row(y, row.data());
+    if (!isolated)
+        bake();
+    vector<P> row(image.w);
+    vector<BYTE> buf(image.w * 3);
+    for (int y = 0; y < image.h; y++) {
+        if (!isolated)
+            flat.row(y, row.data());
+        else if (image.layers.size() == 1 && !image.needsStackComposite() &&
+                 image.layers[0].visible && !image.layers[0].mask.w && image.layers[0].opacity == 255)
+            image.layers[0].img.row(y, row.data());
+        else
+            for (int x = 0; x < image.w; ++x)
+                row[x] = image.pix(x,y);
         if (jpg || bmp) {
-            for (int x = 0; x < doc.w; x++) {
+            for (int x = 0; x < image.w; x++) {
                 P p = over(~0u, row[x]);
                 buf[x * 3] = b(p);
                 buf[x * 3 + 1] = g(p);
                 buf[x * 3 + 2] = r(p);
             }
-            ok(frame->WritePixels(1, doc.w * 3, doc.w * 3, buf.data()));
+            ok(frame->WritePixels(1, image.w * 3, image.w * 3, buf.data()));
         } else
-            ok(frame->WritePixels(1, doc.w * 4, doc.w * 4, (BYTE*)row.data()));
+            ok(frame->WritePixels(1, image.w * 4, image.w * 4, (BYTE*)row.data()));
     }
     ok(frame->Commit());
     ok(encoder->Commit());
@@ -189,6 +198,7 @@ struct Bin {
         go(e);
     }
 };
+#include "psd_zip.h"
 void packRow(const vector<BYTE>& raw, vector<BYTE>& enc) {
     enc.clear();
     int n = int(raw.size()), i = 0;
@@ -238,7 +248,8 @@ void writeType(Bin& f, const Grid& im) {
     f.tag("8BIM");
     f.tag("rxTx");
     auto length = f.mark();
-    f.four(1);
+    bool spacing = t.tracking || t.leading;
+    f.four(spacing ? 3 : t.paragraphWidth ? 2 : 1);
     f.four(unsigned(hash >> 32));
     f.four(unsigned(hash));
     f.four(t.x);
@@ -246,6 +257,14 @@ void writeType(Bin& f, const Grid& im) {
     f.four(t.size);
     f.four(t.bold);
     f.four(t.ink);
+    if (t.paragraphWidth || spacing) {
+        f.four(t.paragraphWidth);
+        f.four(t.paragraphAlign);
+    }
+    if (spacing) {
+        f.four(t.tracking);
+        f.four(t.leading);
+    }
     for (auto* str : {&t.face, &t.content}) {
         f.four(unsigned(str->size()));
         for (wchar_t c : *str)
@@ -256,7 +275,10 @@ void writeType(Bin& f, const Grid& im) {
     f.patch(length);
 }
 shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
-    if (end - f.tell() < 40 || f.u32() != 1)
+    if (end - f.tell() < 40)
+        return {};
+    auto revision = f.u32();
+    if (revision < 1 || revision > 3 || end - f.tell() < 36 + (revision - 1) * 8)
         return {};
     auto spec = make_shared<TypeSpec>();
     hash = uint64_t(f.u32()) << 32;
@@ -266,6 +288,19 @@ shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
     spec->size = int(f.u32());
     spec->bold = f.u32() != 0;
     spec->ink = f.u32();
+    if (revision >= 2) {
+        spec->paragraphWidth = int(f.u32());
+        spec->paragraphAlign = int(f.u32());
+        if (spec->paragraphWidth < (revision == 2 ? 1 : 0) || (!spec->paragraphWidth && spec->paragraphAlign) || spec->paragraphWidth > 16384 ||
+            spec->paragraphAlign < 0 || spec->paragraphAlign > 2)
+            return {};
+    }
+    if (revision == 3) {
+        spec->tracking = int(f.u32());
+        spec->leading = int(f.u32());
+        if (spec->tracking < 0 || spec->tracking > 300 || spec->leading < 0 || spec->leading > 1500)
+            return {};
+    }
     if (spec->x < -65536 || spec->x > 65536 || spec->y < -65536 || spec->y > 65536 || spec->size < 1 ||
         spec->size > 1500)
         return {};
@@ -284,7 +319,45 @@ shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
     }
     return spec;
 }
-void writePSD(const Str& path) {
+// PSD section dividers surround contiguous, single-level pass-through groups.
+struct PsdEntry {
+    const Layer* layer;
+    int divider;
+};
+vector<PsdEntry> structuredLayers(const Doc& d) {
+    check(!d.hasStyles() && !d.hasExposure(), L"请先移除颜色叠加和曝光调整，或使用 PSD 像素副本。");
+    check(int64_t(d.w)*d.h*d.layers.size() <= 24000000, L"超过分层预览核对上限，请用 RXP 保留结构。");
+    vector<PsdEntry> entries;
+    vector<Str> names;
+    for (int i = 0; i < int(d.layers.size()); ++i) {
+        const auto& l = d.layers[i];
+        check(!l.mode, L"结构副本仅支持正常混合模式。");
+        bool first = i == 0 || d.layers[i-1].group != l.group;
+        check(!l.clipped || !first, L"剪贴层与基底需要位于同一组。");
+        if (!l.group.empty() && first) {
+            check(find(names.begin(),names.end(),l.group) == names.end(), L"同组图层需连续排列才能导出 PSD 结构。");
+            names.push_back(l.group);
+            entries.push_back({&l,3});
+        }
+        entries.push_back({&l,0});
+        if (!l.group.empty() && (i+1 == int(d.layers.size()) || d.layers[i+1].group != l.group))
+            entries.push_back({&l,1});
+    }
+    return entries;
+}
+void writePSD(const Str& path, bool structured = false) {
+    vector<Layer> flattened;
+    if (!structured && (doc.needsStackComposite() || doc.hasGroups())) {
+        bake();
+        flattened.emplace_back(L"合成图", doc.w, doc.h);
+        flattened.front().img = flat;
+    }
+    vector<PsdEntry> layers;
+    if (structured)
+        layers = structuredLayers(doc);
+    else
+        for (auto& l : flattened.empty() ? doc.layers : flattened)
+            layers.push_back({&l,0});
     Bin f(path, true);
     f.tag("8BPS");
     f.two(1);
@@ -298,25 +371,34 @@ void writePSD(const Str& path) {
     f.four(0);
     f.four(0);
     auto outer = f.mark(), info = f.mark();
-    f.two(-int(doc.layers.size()));
+    f.two(-int(layers.size()));
     vector<int64_t> channelSizes;
     size_t chanIndex = 0;
-    for (auto& l : doc.layers) {
+    for (auto [source, divider] : layers) {
+        Layer marker;
+        if (divider) {
+            marker.name = divider == 3 ? L"</Layer group>" : source->group;
+            marker.visible = divider == 3 || !source->groupHidden;
+        }
+        const auto& l = divider ? marker : *source;
         f.four(0);
         f.four(0);
-        f.four(doc.h);
-        f.four(doc.w);
+        f.four(divider ? 0 : doc.h);
+        f.four(divider ? 0 : doc.w);
         f.two(l.mask.w ? 5 : 4);
         for (int c : {0, 1, 2, -1, -2}) {
             if (c == -2 && !l.mask.w)
                 break;
             f.two(c);
-            channelSizes.push_back(f.mark());
+            if (divider)
+                f.four(2);
+            else
+                channelSizes.push_back(f.mark());
         }
         f.tag("8BIM");
         f.tag(keys[l.mode]);
         f.one(l.opacity);
-        f.one(0);
+        f.one(l.clipped ? 1 : 0);
         f.one((l.visible ? 0 : 2) | (l.locked ? 1 : 0));
         f.one(0);
         auto len = f.mark();
@@ -344,6 +426,16 @@ void writePSD(const Str& path) {
         f.four(unsigned(n.size()));
         for (wchar_t c : n)
             f.two(c);
+        if (divider) {
+            f.tag("8BIM");
+            f.tag("lsct");
+            f.four(divider == 3 ? 4 : 12);
+            f.four(divider);
+            if (divider != 3) {
+                f.tag("8BIM");
+                f.tag("pass");
+            }
+        }
         if (l.img.type)
             writeType(f, l.img);
         f.patch(len);
@@ -381,7 +473,13 @@ void writePSD(const Str& path) {
             f.two(len);
         f.go(end);
     };
-    for (auto& l : doc.layers)
+    for (auto [source, divider] : layers) {
+        if (divider) {
+            for (int channel = 0; channel < 4; ++channel)
+                f.two(0);
+            continue;
+        }
+        const auto& l = *source;
         for (int c : {0, 1, 2, -1, -2}) {
             if (c == -2 && !l.mask.w)
                 break;
@@ -393,6 +491,7 @@ void writePSD(const Str& path) {
             f.four(unsigned(end - start));
             f.go(end);
         }
+    }
     if (f.tell() % 2)
         f.one(0);
     f.patch(info);
@@ -406,7 +505,13 @@ void writePSD(const Str& path) {
     f.close();
 }
 bool compatibility = false;
+struct PsdReport {
+    int bits = 8, mode = 3, groupMarkers = 0, clipLayers = 0, zipChannels = 0;
+    bool fallback = false, limited = false, hasICC = false, editableClipping = false, editableGroups = false;
+};
+PsdReport psdReport;
 struct Rec {
+    int divider = 0;
     shared_ptr<TypeSpec> type;
     uint64_t hash = 0;
     Box z, m;
@@ -424,13 +529,18 @@ Box psdBox(Bin& f) {
         dimensions(z.w, z.h);
     return z;
 }
-void psdPlane(Bin& f, Grid& im, Box z, int c, int comp, const uint16_t* sizes) {
-    vector<BYTE> line(z.w), enc;
+void psdPlane(Bin& f, Grid& im, Box z, int c, int comp, const uint16_t* sizes,
+              PsdZip* zip = nullptr, int64_t end = INT64_MAX) {
+    vector<BYTE> line(z.w), enc, scratch;
     for (int y = 0; y < z.h; y++) {
-        if (!comp)
+        if (zip)
+            zip->row(line, 8, comp == 3, scratch);
+        else if (!comp) {
+            check(z.w <= end - f.tell(), L"PSD 原始行数据超出通道范围。");
             f.get(line.data(), z.w);
-        else {
+        } else {
             int n = sizes[y];
+            check(n <= end - f.tell(), L"PSD RLE 数据超出通道范围。");
             enc.resize(n);
             f.get(enc.data(), n);
             int k = 0;
@@ -488,15 +598,19 @@ Doc readPSD(const Str& path) {
     d.w = w;
     d.h = h;
     bool trans = false;
+    bool unverifiedClippingRecords = false;
     compatibility = false;
+    psdReport = {};
     try {
         if (f.tell() < end) {
             auto info = f.end();
+            check(info <= end, L"PSD 图层数据段超出范围。");
             if (f.tell() < info) {
                 int count = (int16_t)f.u16();
                 trans = count < 0;
                 count = abs(count);
-                check(count <= 40, L"图层数量超过上限。");
+                check(count <= 120, L"图层记录数量超过上限。");
+                int contentLayers = 0;
                 vector<Rec> recs(count);
                 for (auto& q : recs) {
                     auto z = q.z = psdBox(f);
@@ -509,7 +623,7 @@ Doc readPSD(const Str& path) {
                         q.chan.emplace_back(c, len);
                         alphaChannel |= c == -1;
                     }
-                    f.skip(4);
+                    check(f.str(4) == "8BIM", L"PSD 图层混合签名无效。");
                     string key = f.str(4);
                     Layer l(L"图层", w, h);
                     bool known = false;
@@ -521,30 +635,41 @@ Doc readPSD(const Str& path) {
                     if (!known)
                         compatibility = true;
                     l.opacity = f.byte();
-                    if (f.byte())
-                        compatibility = true;
+                    int clipping = f.byte();
+                    if (clipping) {
+                        ++psdReport.clipLayers;
+                        l.clipped = clipping == 1;
+                        compatibility |= !l.clipped;
+                    }
                     int flags = f.byte();
                     f.skip(1);
                     l.visible = !(flags & 2);
                     l.locked = flags & 1;
                     auto extra = f.end();
+                    check(extra <= info && extra - f.tell() >= 9, L"PSD 图层附加段无效。");
                     auto maskEnd = f.end();
-                    if (maskEnd >= f.tell() + 18) {
+                    check(maskEnd <= extra, L"PSD 蒙版数据段超出范围。");
+                    int64_t maskSize = maskEnd - f.tell();
+                    if (maskSize >= 18) {
                         q.m = psdBox(f);
                         q.base = f.byte();
                         int flags2 = f.byte();
                         q.disabled = flags2 & 2;
-                        if (flags2)
+                        if (flags2 || maskSize > 20)
                             compatibility = true;
                     }
                     f.go(maskEnd);
-                    f.go(f.end());
+                    auto blendEnd = f.end();
+                    check(blendEnd < extra, L"PSD 混合范围数据超出图层记录。");
+                    bool extraBlend = blendEnd != f.tell();
+                    f.go(blendEnd);
                     int len = f.byte();
+                    check(len + (3 - len % 4) % 4 <= extra - f.tell(), L"PSD 图层名称数据不完整。");
                     string name = f.str(len);
                     l.name.assign(name.begin(), name.end());
                     f.skip((3 - len % 4) % 4);
                     while (f.tell() + 12 <= extra) {
-                        f.skip(4);
+                        auto signature = f.str(4);
                         string key2 = f.str(4);
                         auto pos = f.end();
                         check(pos <= extra, L"图层附加信息不完整。");
@@ -554,18 +679,42 @@ Doc readPSD(const Str& path) {
                                 compatibility = true;
                         }
                         if (key2 == "luni") {
-                            int len = min(120u, f.u32());
+                            check(pos - f.tell() >= 4, L"PSD Unicode 名称数据不完整。");
+                            auto length = f.u32();
+                            check(2ull * length <= uint64_t(pos - f.tell()), L"PSD Unicode 名称长度无效。");
+                            int len = min(120u, length);
                             l.name.clear();
                             while (len--)
                                 l.name += wchar_t(f.u16());
                         }
-                        if (key2 == "lsct" || key2 == "lrFX" || key2 == "lfx2" || key2 == "TySh" ||
+                        if (key2 == "lsct" || key2 == "lsdk") {
+                            ++psdReport.groupMarkers;
+                            auto size = pos - f.tell();
+                            check(!q.divider && (size == 4 || size == 12), L"组结构超出支持范围。");
+                            q.divider = f.u32();
+                            check(q.divider >= 1 && q.divider <= 3, L"组标记无效。");
+                            if (size == 12)
+                                check(f.str(4) == "8BIM" && f.str(4) == "pass", L"仅可保留穿透组。");
+                            else
+                                check(q.divider == 3, L"组混合方式未确认。");
+                        }
+                        // For clipping imports, decline unverified extra records which can change appearance.
+                        if (signature != "8BIM" || (key2 != "luni" && key2 != "rxTx" && key2 != "lsct" &&
+                            key2 != "lsdk" && key2 != "lyid" && key2 != "lclr" && key2 != "lyvr"))
+                            extraBlend = true;
+                        if (key2 == "lrFX" || key2 == "lfx2" || key2 == "TySh" ||
                             key2 == "SoLd" || key2 == "vmsk" || key2 == "SoCo" || key2 == "curv" ||
                             key2 == "levl")
                             compatibility = true;
                         f.go(pos);
                     }
+                    unverifiedClippingRecords |= extraBlend || f.tell() != extra;
                     f.go(extra);
+                    if (q.divider)
+                        check(z.empty() && !maskSize && !q.type && !l.clipped && !l.mode && l.opacity == 255,
+                              L"组蒙版或效果暂不支持。");
+                    else
+                        check(++contentLayers <= 40, L"图层数超过上限。");
                     if (!alphaChannel && !z.empty())
                         l.img.each(z, [](int, int, P& p) { p = 0xff000000; });
                     d.layers.push_back(move(l));
@@ -575,17 +724,28 @@ Doc readPSD(const Str& path) {
                     auto& l = d.layers[i];
                     for (auto [c, len] : q.chan) {
                         auto nextPos = f.tell() + len;
+                        check(nextPos <= info, L"PSD 通道超出图层段。");
                         Box z = c == -2 ? q.m : q.z;
                         if (len > 2 && !z.empty() && c >= -2 && c <= 2 && !(c == -2 && q.disabled)) {
                             if (c == -2)
                                 l.mask = Grid(w, h, gray(q.base));
                             int comp = f.u16();
-                            check(comp < 2, L"该图层使用了 ZIP 压缩。");
-                            vector<uint16_t> sizes(z.h);
-                            if (comp)
-                                for (auto& n : sizes)
-                                    n = f.u16();
-                            psdPlane(f, c == -2 ? l.mask : l.img, z, c, comp, sizes.data());
+                            check(comp <= 3, L"PSD 图层压缩类型不支持。");
+                            Grid& pixels = c == -2 ? l.mask : l.img;
+                            if (comp >= 2) {
+                                PsdZip zip(f, nextPos);
+                                psdPlane(f, pixels, z, c, comp, nullptr, &zip);
+                                zip.finish(true);
+                                ++psdReport.zipChannels;
+                            } else {
+                                vector<uint16_t> sizes(z.h);
+                                if (comp == 1) {
+                                    check(2ll * z.h <= nextPos - f.tell(), L"PSD RLE 行表不完整。");
+                                    for (auto& size : sizes)
+                                        size = f.u16();
+                                }
+                                psdPlane(f, pixels, z, c, comp, sizes.data(), nullptr, nextPos);
+                            }
                         }
                         f.go(nextPos);
                     }
@@ -596,24 +756,108 @@ Doc readPSD(const Str& path) {
                             compatibility = true;
                     }
                 }
+                if (psdReport.groupMarkers) {
+                    vector<Layer> content;
+                    int start = -1;
+                    for (int i=0; i<count; ++i) {
+                        auto& layer = d.layers[i];
+                        int type = recs[i].divider;
+                        if (type == 3) {
+                            check(start == -1, L"嵌套组需要合成预览。");
+                            start = int(content.size());
+                        } else if (type) {
+                            check(start >= 0 && start < int(content.size()) && !layer.name.empty() &&
+                                  layer.name.find(wchar_t(0)) == Str::npos &&
+                                  none_of(content.begin(),content.end(),[&](auto& v) { return v.group == layer.name; }),
+                                  L"组边界或名称有歧义。");
+                            for (int k = start; k < int(content.size()); ++k) {
+                                content[k].group = layer.name;
+                                content[k].groupHidden = !layer.visible;
+                            }
+                            start = -1;
+                        } else
+                            content.push_back(move(layer));
+                    }
+                    check(start == -1 && !content.empty(), L"组未闭合。");
+                    for (int i=0; i<int(content.size()); ++i)
+                        check(!content[i].clipped || (i && content[i-1].group == content[i].group),
+                              L"跨组剪贴关系不支持。");
+                    d.layers = move(content);
+                }
             }
         }
     } catch (const Error&) {
         d.layers.clear();
         compatibility = true;
     }
-    if (d.layers.empty()) {
+    bool structured = psdReport.clipLayers || psdReport.groupMarkers;
+    bool verifyClip = structured && !compatibility &&
+                      !unverifiedClippingRecords &&
+                      !d.layers.empty() && channels <= 4 &&
+                      int64_t(w) * h * d.layers.size() <= 24000000 &&
+                      all_of(d.layers.begin(), d.layers.end(), [](const Layer& layer) { return !layer.mode; });
+    if (structured && !verifyClip)
+        d.layers.clear();
+    psdReport.limited = compatibility;
+    if (d.layers.empty() || verifyClip) {
         f.go(end);
         int comp = f.u16();
-        check(comp < 2, L"无法读取 PSD 分层数据及合成预览。请先转换成兼容模式的 8 位 RGB PSD。");
-        vector<uint16_t> sizes(h * channels);
-        if (comp)
-            for (auto& n : sizes)
-                n = f.u16();
+        check(comp <= 3, L"无法读取 PSD 的分层数据或合成预览。");
         Layer l(L"合成图", w, h, 0xff000000);
         int n = trans && channels >= 4 ? 4 : 3;
-        for (int c = 0; c < n; c++)
-            psdPlane(f, l.img, d.area(), c == 3 ? -1 : c, comp, &sizes[c * h]);
+        if (comp >= 2) {
+            PsdZip zip(f, f.length);
+            for (int c = 0; c < n; c++)
+                psdPlane(f, l.img, d.area(), c == 3 ? -1 : c, comp, nullptr, &zip);
+            vector<BYTE> row(w), scratch;
+            for (int c = n; c < channels; c++)
+                for (int y = 0; y < h; y++)
+                    zip.row(row, 8, false, scratch);
+            zip.finish(true);
+            psdReport.zipChannels += n;
+        } else {
+            vector<uint16_t> sizes(h * channels);
+            if (comp == 1)
+                for (auto& size : sizes)
+                    size = f.u16();
+            for (int c = 0; c < n; c++)
+                psdPlane(f, l.img, d.area(), c == 3 ? -1 : c, comp, &sizes[c * h], nullptr, f.length);
+        }
+        if (verifyClip) {
+            // Test both stack orders when layout alone cannot identify the base. An editable import
+            // requires agreement with the embedded preview in its stored, white-matted channels.
+            auto matchesPreview = [&] {
+                if (d.layers.front().clipped)
+                    return false;
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x) {
+                        P pixel = d.pix(x, y), stored = l.img.get(x, y);
+                        P matte = over(~0u, pixel);
+                        if (abs(a(pixel) - a(stored)) > 1 || abs(r(matte) - r(stored)) > 1 ||
+                            abs(g(matte) - g(stored)) > 1 || abs(b(matte) - b(stored)) > 1)
+                            return false;
+                    }
+                return true;
+            };
+            bool bottomFirst = matchesPreview();
+            if (psdReport.groupMarkers && bottomFirst) {
+                psdReport.editableGroups = true;
+                psdReport.editableClipping = psdReport.clipLayers > 0;
+                d.select(int(d.layers.size()) - 1);
+                return d;
+            }
+            reverse(d.layers.begin(), d.layers.end());
+            bool topFirst = !psdReport.groupMarkers && matchesPreview();
+            if (bottomFirst != topFirst) {
+                if (bottomFirst)
+                    reverse(d.layers.begin(), d.layers.end());
+                d.select(int(d.layers.size()) - 1);
+                psdReport.editableClipping = true;
+                return d;
+            }
+            d.layers.clear();
+        }
+        psdReport.fallback = true;
         if (n == 4)
             l.img.each(d.area(), [](int, int, P& p) {
                 int k = a(p);
@@ -629,14 +873,87 @@ Doc readPSD(const Str& path) {
     return d;
 }
 #include "rxp.h"
-void saveFile(Str path, int quality = 92, const studio::Output* custom = nullptr) {
-    Str suffix = ext(path);
-    Str tmp = path + L"." + to_wstring(GetCurrentProcessId()) + L".tmp";
+Str uniqueSuffix() {
+    GUID id;
+    wchar_t buffer[40]{};
+    check(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, buffer, int(size(buffer))),
+          L"无法分配临时文件名。");
+    return buffer;
+}
+struct FileRevision {
+    enum State { Unavailable, Missing, Present } state = Unavailable;
+    BY_HANDLE_FILE_INFORMATION info{};
+};
+FileRevision fileRevision(HANDLE handle) {
+    FileRevision revision;
+    if (GetFileInformationByHandle(handle, &revision.info) &&
+        !(revision.info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        revision.state = FileRevision::Present;
+    return revision;
+}
+FileRevision fileRevision(const Str& path) {
+    FileRevision revision;
+    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            revision.state = FileRevision::Missing;
+        return revision;
+    }
+    revision = fileRevision(handle);
+    CloseHandle(handle);
+    return revision;
+}
+bool sameRevision(const FileRevision& expected, const FileRevision& current) {
+    if (expected.state != current.state || current.state == FileRevision::Unavailable)
+        return false;
+    if (current.state == FileRevision::Missing)
+        return true;
+    const auto& a = expected.info;
+    const auto& b = current.info;
+    return a.dwVolumeSerialNumber == b.dwVolumeSerialNumber && a.nFileIndexHigh == b.nFileIndexHigh &&
+           a.nFileIndexLow == b.nFileIndexLow && a.nFileSizeHigh == b.nFileSizeHigh &&
+           a.nFileSizeLow == b.nFileSizeLow && CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) == 0;
+}
+constexpr wchar_t projectConflict[] = L"目标工程已被其他程序修改、替换或移动，请另存为新的 RXP 工程。";
+template<class Write> void safeReplace(const Str& path, Write write, bool noReplace = false,
+                                      const FileRevision* expected = nullptr, FileRevision* written = nullptr) {
+    auto split = path.find_last_of(L"\\/");
+    Str tmp = (split == Str::npos ? Str() : path.substr(0, split + 1)) + L".rxps-" + uniqueSuffix() + L".tmp";
     HANDLE h =
         CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     check(h != INVALID_HANDLE_VALUE, L"无法创建输出文件，请选择可写的文件夹。");
     CloseHandle(h);
     try {
+        write(tmp);
+        HANDLE output = CreateFileW(tmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(output != INVALID_HANDLE_VALUE, L"无法打开暂存输出以确认写入。");
+        BOOL flushed = FlushFileBuffers(output);
+        CloseHandle(output);
+        check(flushed, L"暂存输出未能写入磁盘，原文件已保留。");
+        auto staged = written ? fileRevision(tmp) : FileRevision{};
+        if (written)
+            check(staged.state == FileRevision::Present, L"无法核对暂存工程，原文件已保留。");
+        if (expected)
+            check(sameRevision(*expected, fileRevision(path)), projectConflict);
+        bool mayReplace = !noReplace && (!expected || expected->state == FileRevision::Present);
+        DWORD flags = MOVEFILE_WRITE_THROUGH | (mayReplace ? MOVEFILE_REPLACE_EXISTING : 0);
+        check(MoveFileExW(tmp.c_str(), path.c_str(), flags),
+              L"无法替换文件，请检查目标文件是否正在使用。");
+        if (written)
+            *written = staged;
+    } catch (...) {
+        DeleteFileW(tmp.c_str());
+        throw;
+    }
+}
+void saveFile(Str path, int quality = 92, const studio::Output* custom = nullptr,
+              const FileRevision* expected = nullptr, FileRevision* written = nullptr) {
+    Str suffix = ext(path);
+    safeReplace(path, [&](const Str& tmp) {
         if (suffix == L".rxp")
             studio::writeProject(tmp);
         else if ((suffix == L".tif" || suffix == L".tiff") && (custom || studio::special(doc)))
@@ -647,11 +964,5 @@ void saveFile(Str path, int quality = 92, const studio::Output* custom = nullptr
             writePSD(tmp);
         else
             writeBitmap(tmp, suffix, quality);
-        check(MoveFileExW(tmp.c_str(), path.c_str(),
-                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
-              L"无法替换文件，请检查目标文件是否正在使用。");
-    } catch (...) {
-        DeleteFileW(tmp.c_str());
-        throw;
-    }
+    }, false, expected, written);
 }

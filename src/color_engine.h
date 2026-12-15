@@ -199,10 +199,10 @@ float clamp01(float x) {
     return clamp(x, 0.f, 1.f);
 }
 float linearize(float x) {
-    return x <= .04045f ? x / 12.92f : powf((x + .055f) / 1.055f, 2.4f);
+    return linearSRGBValue(x);
 }
 float encode(float x) {
-    return x <= .0031308f ? 12.92f * x : 1.055f * powf(x, 1.f / 2.4f) - .055f;
+    return encodedSRGBValue(x);
 }
 inline Sample unpack(P q) {
     return {{r(q) / 255.f, g(q) / 255.f, b(q) / 255.f, 0}, a(q) / 255.f};

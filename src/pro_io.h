@@ -33,7 +33,7 @@ void writeTiff(const Str& path, const Doc& d, Output opt) {
     auto t = handle.get();
     bool cmyk = opt.space->cmyk;
     bool opaque = any_of(d.layers.begin(), d.layers.end(), [&](const Layer& l) {
-        if (!l.visible || l.mask.w || l.opacity != 255)
+        if (!l.shown() || l.clipped || l.adjustsExposure() || l.mask.w || l.opacity != 255)
             return false;
         auto obj = l.img.obj;
         if (!obj)

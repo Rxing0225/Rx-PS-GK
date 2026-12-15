@@ -19,12 +19,14 @@ enum Tool {
     ELLIPSE,
     HAND,
     ZOOM,
+    HEAL,
+    PEN_TOOL,
     TOOLCOUNT
 };
 const wchar_t* toolNames[] = {L"移动", L"矩形选框", L"椭圆选框", L"套索",     L"魔棒",   L"裁剪",
                               L"吸管", L"画笔",     L"橡皮擦",   L"仿制图章", L"油漆桶", L"渐变",
-                              L"文字", L"直线",     L"矩形",     L"椭圆",     L"抓手",   L"缩放"};
-const char shortcuts[] = "VMOLWCIBESGUTKRYHZ";
+                              L"文字", L"直线",     L"矩形",     L"椭圆",     L"抓手",   L"缩放", L"修复画笔", L"钢笔路径"};
+const char shortcuts[] = "VMOLWCIBESGUTKRYHZJP";
 int tool = BRUSH, brush = 34, strength = 100, hardness = 78, tolerance = 28, fontSize = 80, lineSize = 5;
 bool solid = false, radial = false;
 P fg = 0xff48ad82, bg = ~0u;
@@ -127,6 +129,36 @@ void reshape(int w, int h, int action, int dx = 0, int dy = 0) {
         if (l.mask.w)
             apply(l.mask, true);
     }
+    auto transformPoint = [&](int x, int y) -> POINT {
+        switch (action) {
+        case 1: return {rnd(double(x)*w/doc.w), rnd(double(y)*h/doc.h)};
+        case 2: return {w-y, x};
+        case 3: return {y, h-x};
+        case 4: return {w-x, y};
+        case 5: return {x, h-y};
+        default: return {x+dx, y+dy};
+        }
+    };
+    auto guides = [&](vector<int>& lines, bool vertical) {
+        for (auto& pos : lines) {
+            auto q = transformPoint(vertical ? pos : 0, vertical ? 0 : pos);
+            pos = vertical != (action == 2 || action == 3) ? q.x : q.y;
+        }
+        int limit = vertical != (action == 2 || action == 3) ? w : h;
+        lines.erase(remove_if(lines.begin(), lines.end(), [&](int v) { return v < 0 || v > limit; }), lines.end());
+        sort(lines.begin(), lines.end());
+        lines.erase(unique(lines.begin(), lines.end()), lines.end());
+    };
+    guides(doc.verticalGuides, true);
+    guides(doc.horizontalGuides, false);
+    if (action == 2 || action == 3)
+        swap(doc.verticalGuides, doc.horizontalGuides);
+    for (auto& p : doc.path) {
+        auto q = transformPoint(p.x, p.y), r = transformPoint(p.x+p.dx, p.y+p.dy);
+        p = {int(q.x), int(q.y), int(r.x-q.x), int(r.y-q.y)};
+        for (int value : {p.x, p.y, p.dx, p.dy})
+            check(abs(value) <= 65536, L"变换后路径超出范围，请先调整路径。");
+    }
     doc.w = w;
     doc.h = h;
     doc.sel = {};
@@ -224,8 +256,29 @@ void transformPixels(double sx, double sy, double deg, double dx = 0, double dy 
     doc.sel = {};
     commit();
 }
+void setExposure(int value, bool adding) {
+    check(value >= -1200 && value <= 1200, L"曝光应在 −12 到 +12 EV 之间。");
+    if (!adding) {
+        doc.editable(true);
+        check(doc.layer().adjustsExposure(), L"请选择曝光调整层。");
+    }
+    beginEdit(L"曝光调整");
+    try {
+        if (adding) {
+            // Insert above the whole clipping stack to preserve its existing base.
+            while (doc.cur + 1 < int(doc.layers.size()) && doc.layers[doc.cur + 1].clipped)
+                doc.select(doc.cur + 1);
+            doc.add(Layer(L"曝光调整", doc.w, doc.h));
+        }
+        doc.layer().exposure = value;
+        commit();
+    } catch (...) {
+        rollback();
+        throw;
+    }
+}
 void newMask() {
-    doc.editable();
+    doc.editable(true);
     check(!doc.layer().mask.w, L"当前图层已有蒙版。");
     beginEdit(L"添加蒙版");
     auto& m = doc.layer().mask;
@@ -244,6 +297,7 @@ void newMask() {
 void mergeDown() {
     doc.editable();
     check(doc.cur > 0, L"已经是最底层。");
+    check(!doc.needsStackComposite(), L"文档含剪贴或调整层。可盖印可见图层生成合成副本。");
     auto& l = doc.layer();
     auto& d = doc.layers[doc.cur - 1];
     check(!d.locked && d.visible, L"请先显示并解锁下方图层。");
@@ -311,6 +365,7 @@ void stampVisible() {
 void applyLayerMask() {
     doc.editable();
     auto& l = doc.layer();
+    check(!l.adjustsExposure(), L"曝光调整层的蒙版可继续编辑或移除。");
     check(l.mask.w != 0, L"当前图层没有蒙版。");
     beginEdit(L"应用图层蒙版");
     // Preserve coverage including the existing opacity, then restore full layer opacity.
@@ -319,6 +374,8 @@ void applyLayerMask() {
         d.w = doc.w;
         d.h = doc.h;
         d.layers = {l};
+        d.layer().clipped = false;
+        d.layer().overlay = 0; // Keep the editable style outside the baked mask.
         auto opt = studio::outputOf(doc);
         opt.bits = 32;
         l.img = studio::preview(studio::Object{studio::mergedSource(d, opt, l.name)}, doc.w, doc.h);
@@ -447,6 +504,25 @@ void dab(double x, double y) {
     int left = int(floor(x - rad)), top = int(floor(y - rad));
     Box z{left, top, brush + 3, brush + 3};
     auto& original = past.back().doc.target();
+    // Estimate the local color difference from paired pixels around the brush perimeter.
+    int dr = 0, dg = 0, db = 0, weight = 0;
+    if (tool == HEAL) {
+        for (int k = 0; k < 48; ++k) {
+            double angle = k * PI / 24;
+            int u = rnd(x + (rad+1)*cos(angle)), v = rnd(y + (rad+1)*sin(angle));
+            P src = original.get(u + cloneX, v + cloneY), dst = original.get(u, v);
+            int w = min(a(src), a(dst));
+            dr += w * (r(dst) - r(src));
+            dg += w * (g(dst) - g(src));
+            db += w * (b(dst) - b(src));
+            weight += w;
+        }
+        if (weight) {
+            dr = rnd(double(dr) / weight);
+            dg = rnd(double(dg) / weight);
+            db = rnd(double(db) / weight);
+        }
+    }
     doc.target().each(z, [&](int i, int j, P& p) {
         double d = hypot(i - x, j - y);
         if (d >= rad + .5 || !doc.sel.has(i, j))
@@ -456,7 +532,11 @@ void dab(double x, double y) {
             return;
         coverage.put(i, j, op);
         P q = original.get(i, j);
-        if (tool == ERASE)
+        if (tool == HEAL) {
+            P src = original.get(i + cloneX, j + cloneY);
+            P corrected = rgb(sat(r(src)+dr), sat(g(src)+dg), sat(b(src)+db), a(q));
+            p = mix(q, corrected, mul(op, a(src)));
+        } else if (tool == ERASE)
             p = doc.masking ? mix(q, gray(0), op) : alpha(q, mul(a(q), 255 - op));
         else
             p = over(q, tool == STAMP ? original.get(i + cloneX, j + cloneY) : ink(fg), op);

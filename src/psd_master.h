@@ -46,6 +46,19 @@ void readPackBits(Bin& f, Bytes& row, int count) {
     }
     check(k == row.size(), L"PSD RLE 数据不完整。");
 }
+// ZIP composites are channel-major. Spool decoded planes so row composition needs little RAM.
+struct PlaneFile {
+    FILE* handle = nullptr;
+    PlaneFile() { check(tmpfile_s(&handle) == 0 && handle, L"无法创建 PSD 合成暂存文件。"); }
+    ~PlaneFile() { fclose(handle); }
+    void put(const Bytes& data) {
+        check(fwrite(data.data(), 1, data.size(), handle) == data.size(), L"PSD 合成暂存写入失败。");
+    }
+    void get(int64_t offset, Bytes& data) {
+        check(_fseeki64(handle, offset, SEEK_SET) == 0 &&
+                  fread(data.data(), 1, data.size(), handle) == data.size(), L"PSD 合成暂存读取失败。");
+    }
+};
 Doc loadPSD(const Str& path) {
     Bin f(path);
     check(f.str(4) == "8BPS" && f.u16() == 1, L"需要标准 PSD。");
@@ -62,6 +75,7 @@ Doc loadPSD(const Str& path) {
         check(p->cmyk == ink, L"PSD 色彩模式与 ICC 不匹配。");
     if (bits == 8 && !ink) {
         Doc d = readPSD(path);
+        psdReport.hasICC = bool(p);
         if (!p)
             return d;
         d.output = make_shared<Output>(Output{p, 8});
@@ -72,6 +86,11 @@ Doc loadPSD(const Str& path) {
         }
         return d;
     }
+    psdReport = {};
+    psdReport.bits = bits;
+    psdReport.mode = mode;
+    psdReport.hasICC = bool(p);
+    psdReport.fallback = true;
     auto end = f.end();
     bool alpha = false;
     if (end >= f.tell() + 6) {
@@ -81,19 +100,36 @@ Doc loadPSD(const Str& path) {
     }
     f.go(end);
     int comp = f.u16();
-    check(comp == 0 || comp == 1, L"高位深 PSD 请使用原始或 RLE 合成图，ZIP 压缩暂不可读。");
-    int pitch = w * (bits / 8);
-    vector<int> lengths(channels * h, pitch);
-    if (comp)
-        for (auto& n : lengths)
-            n = f.u16();
-    vector<int64_t> offset(lengths.size());
-    int64_t next = f.tell();
-    for (size_t i = 0; i < offset.size(); i++) {
-        offset[i] = next;
-        next += lengths[i];
+    check(comp <= 3, L"高位深 PSD 合成预览使用了不支持的压缩。");
+    int pitch = w * (bits / 8), planes = base + int(alpha);
+    vector<int> lengths;
+    vector<int64_t> offset;
+    unique_ptr<PlaneFile> spool;
+    if (comp >= 2) {
+        spool = make_unique<PlaneFile>();
+        PsdZip zip(f, f.length);
+        Bytes bytes(pitch), scratch;
+        for (int channel = 0; channel < channels; ++channel)
+            for (int y = 0; y < h; ++y) {
+                zip.row(bytes, bits, comp == 3 && channel < planes, scratch);
+                if (channel < planes)
+                    spool->put(bytes);
+            }
+        zip.finish(true);
+        psdReport.zipChannels = planes;
+    } else {
+        lengths.assign(channels * h, pitch);
+        if (comp == 1)
+            for (auto& n : lengths)
+                n = f.u16();
+        offset.resize(lengths.size());
+        int64_t next = f.tell();
+        for (size_t i = 0; i < offset.size(); i++) {
+            offset[i] = next;
+            next += lengths[i];
+        }
+        check(next <= f.length, L"PSD 合成图损坏。");
     }
-    check(next <= f.length, L"PSD 合成图损坏。");
     auto s = make_shared<Source>(w, h, bits,
                                  p     ? p
                                  : ink ? defaultPress()
@@ -108,13 +144,17 @@ Doc loadPSD(const Str& path) {
             v = {};
             v.alpha = 1;
         }
-        for (int c = 0; c < base + int(alpha); c++) {
+        for (int c = 0; c < planes; c++) {
             int j = c * h + y;
-            f.go(offset[j]);
-            if (comp)
-                readPackBits(f, line, lengths[j]);
-            else
-                f.get(line.data(), pitch);
+            if (spool)
+                spool->get(int64_t(j) * pitch, line);
+            else {
+                f.go(offset[j]);
+                if (comp == 1)
+                    readPackBits(f, line, lengths[j]);
+                else
+                    f.get(line.data(), pitch);
+            }
             for (int x = 0; x < w; x++) {
                 float v;
                 if (bits == 8)

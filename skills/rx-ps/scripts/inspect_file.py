@@ -1,4 +1,4 @@
-"""Read Rx-PS file headers and the outer RXP2 checksum. No image decoding."""
+"""Read Rx-PS file headers and the outer project checksum."""
 import json
 import os
 from pathlib import Path
@@ -19,20 +19,20 @@ def read(f, size):
     return data
 
 
-def rxp(f, size):
+def rxp(f, size, revision):
     header = read(f, 16)
     w, h, layers, current = struct.unpack(">4I", header)
     require(0 < w <= 16384 and 0 < h <= 16384 and w * h <= 36000000
-            and 0 <= current < layers <= 40, "Invalid RXP2 dimensions/layers")
+            and 0 <= current < layers <= 40, f"Invalid {revision} dimensions/layers")
     remaining = size - 24
-    require(remaining > 0, "Missing RXP2 payload")
+    require(remaining > 0, f"Missing {revision} payload")
     crc = zlib.crc32(header)
     while remaining:
         data = read(f, min(remaining, 1024 * 1024))
         crc = zlib.crc32(data, crc)
         remaining -= len(data)
-    require(read(f, 4) == struct.pack(">I", crc), "RXP2 checksum mismatch")
-    return dict(format="RXP2", width=w, height=h, layers=layers, crc32="OK")
+    require(read(f, 4) == struct.pack(">I", crc), f"{revision} checksum mismatch")
+    return dict(format=revision, width=w, height=h, layers=layers, crc32="OK")
 
 
 def png(f, size):
@@ -106,8 +106,8 @@ def inspect(path):
     with path.open("rb") as f:
         size = os.fstat(f.fileno()).st_size
         magic = read(f, 4)
-        if magic == b"RXP2":
-            return rxp(f, size)
+        if magic in (b"RXP2", b"RXP3", b"RXP4", b"RXP5", b"RXP6"):
+            return rxp(f, size, magic.decode("ascii"))
         if magic == b"8BPS":
             version, channels, h, w, bits, mode = struct.unpack(">H6xHIIHH", read(f, 22))
             require(version == 1 and w and h, "Unsupported PSD header")
@@ -117,7 +117,7 @@ def inspect(path):
             return png(f, size)
         if magic in (b"II*\x00", b"MM\x00*") and path.suffix.lower() in (".tif", ".tiff"):
             return tiff(f, size, "<" if magic[:2] == b"II" else ">")
-    raise ValueError("Expected RXP2, PSD, PNG or classic .tif/.tiff")
+    raise ValueError("Expected an RXP project, PSD, PNG or classic .tif/.tiff")
 
 
 def main(args):

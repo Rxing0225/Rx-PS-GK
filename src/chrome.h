@@ -39,7 +39,7 @@ void header() {
     }
     int q = W - 443;
     int free = menuLeft(8) + 13;
-    if (q - free > 90) {
+    if (tabCount == 1 && q - free > 90) {
         int left = free, span = q - free - 8;
         Str name = origin.empty() ? L"未命名" : leaf(origin);
         label({left, 5, span, 42}, (dirty() ? Str(L"●  ") : Str()) + name, dirty() ? ACC : MUTED, 1,
@@ -128,7 +128,7 @@ void settingsBar() {
         track(id, {x, 63, len, 28}, val, 100, hint);
         x += len + 26;
     };
-    if (tool == BRUSH || tool == STAMP || tool == ERASE) {
+    if (tool == BRUSH || tool == STAMP || tool == HEAL || tool == ERASE) {
         txt(L"大小", 39);
         opt(BRUSHSIZE, num(brush) + L" px", 74);
         if (end > 690)
@@ -158,7 +158,7 @@ void settingsBar() {
         txt(L"线宽", 41);
         opt(THICKNESS, num(lineSize) + L" px", 74);
     }
-    if (tool >= BRUSH && tool <= ELLIPSE) {
+    if ((tool >= BRUSH && tool <= ELLIPSE) || tool == HEAL) {
         txt(L"不透明度", 68);
         opt(STRENGTH, num(strength) + L"%", 62);
         if (x + 122 < end)
@@ -176,6 +176,11 @@ void settingsBar() {
     }
     if (tool == CROP)
         txt(L"拖出裁剪范围    Enter 应用    Esc 取消", 350);
+    if (tool == PEN_TOOL) {
+        opt(PATH_SELECT, L"转为选区", 90);
+        opt(PATH_CLEAR, L"清空路径", 90);
+        txt(L"拖出手柄 · Ctrl 移点 · 回车闭合", 240);
+    }
     if (tool == PICK)
         txt(L"单击采样颜色    X 交换前景与背景", 355);
     if (tool == HAND || tool == ZOOM) {
@@ -191,9 +196,9 @@ void settingsBar() {
         label({x, 53, end - x, 48}, L"编辑蒙版", ACC, 2, headFont);
 }
 void toolRail() {
-    int step = clamp((H - 288) / 9, 32, 45), y0 = 125;
-    int yb = y0 + 9 * step + 38;
-    plate({12, 114, 86, yb + 74 - 114}, 14);
+    int step = clamp((H - 288 - (view.y - 102)) / 10, 27, 43), y0 = view.y + 23;
+    int yb = y0 + 10 * step + 38;
+    plate({12, view.y + 12, 86, yb + 74 - (view.y + 12)}, 14);
     for (int i = 0; i < TOOLCOUNT; i++) {
         int row = i / 2, y = y0 + step * row + (row >= 3 ? 14 : 0) + (row >= 6 ? 14 : 0);
         if (i == 6 || i == 12)
@@ -219,6 +224,22 @@ void toolRail() {
 void toolbar() {
     header();
     settingsBar();
+    if (tabCount > 1) {
+        rect({0, 102, W, 32}, BAR);
+        int width = min(190, (W - 28) / tabCount);
+        for (int i = 0; i < tabCount; ++i) {
+            Box z{14 + i * width, 105, width - 3, 26};
+            if (i == activeTab || hover == TAB_HIT + i || hover == TAB_X + i)
+                rr(z, i == activeTab ? TINT : HOVER, 6);
+            auto name = tabTitle(i);
+            label({z.x + 8, z.y, z.w - 35, z.h}, (tabDirty(i) ? L"● " : L"") + name,
+                  i == activeTab ? ACC : TXT, 0, smallFont);
+            hit(TAB_HIT + i, z, name);
+            Box close{z.right() - 25, z.y, 25, z.h};
+            label(close, L"×", hover == TAB_X + i ? TXT : MUTED, 1);
+            hit(TAB_X + i, close, L"关闭 " + name);
+        }
+    }
     if (!hideUI)
         toolRail();
 }

@@ -257,7 +257,7 @@ void saveMaster() {
     auto path = pathDialog(png ? 5 : 4);
     if (path.empty())
         return;
-    check(!originalDocument(path), L"请保留源文件，另选文件名。");
+    check(!protectedExport(path), L"请保留源文件与打开的工程，另选文件名。");
     SetCursor(LoadCursor(nullptr, IDC_WAIT));
     saveFile(path, 92, &out);
     notice(L"母版已导出    " + depth(out.bits) + L"  ·  " + out.space->name);

@@ -22,6 +22,9 @@
 #ifdef MZ_TEST
 #include "test.h"
 #endif
+#ifdef MZ_COMMERCIAL_TEST
+#include "commercial_test.h"
+#endif
 bool ready = false, reporting = false;
 HICON taskIcon = nullptr;
 HICON squareIcon() {
@@ -168,6 +171,17 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             break;
         case WM_TIMER:
+            if (ready && w == recovery::timer) {
+                try {
+                    if (recoveryTick())
+                        notice(L"本机恢复快照已更新");
+                } catch (const Error& e) {
+                    notice(L"自动保存失败 · " + e.msg);
+                } catch (...) {
+                    notice(L"自动保存失败，请尽快手动保存工程。");
+                }
+                return 0;
+            }
             if (ready && !IsIconic(h)) {
                 if (w == 2) {
                     KillTimer(h, 2);
@@ -197,6 +211,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 bool thumb = mx >= side + 46 && mx < side + 90;
                 command(thumb && doc.layer().img.obj    ? GRADEOBJ
                         : thumb && doc.layer().img.type ? EDITTYPE
+                        : thumb && doc.layer().adjustsExposure() ? EDIT_EXPOSURE
                                                         : RENAME);
             } else if (view.inside(mx, my) && tool == CROP && doc.sel.active())
                 command(CROPNOW);
@@ -289,12 +304,28 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 refresh();
             break;
         case WM_DROPFILES: {
-            wchar_t path[4096]{};
-            HDROP dd = (HDROP)w;
-            DragQueryFileW(dd, 0, path, 4096);
-            DragFinish(dd);
-            if (!drag && !previewActive)
-                openPath(path, down(VK_SHIFT));
+            HDROP drop = (HDROP)w;
+            vector<Str> dropped;
+            struct DropRelease {
+                HDROP handle;
+                ~DropRelease() { DragFinish(handle); }
+            } release{drop};
+            if (drag || previewActive)
+                return 0;
+            bool asLayer = down(VK_SHIFT);
+            auto count = min(DragQueryFileW(drop, 0xffffffff, nullptr, 0), asLayer ? 1u : unsigned(tabLimit));
+            for (unsigned i = 0; i < count; ++i) {
+                auto length = DragQueryFileW(drop, i, nullptr, 0);
+                if (length && length < 32767) {
+                    Str path(length + 1, L'\0');
+                    if (DragQueryFileW(drop, i, path.data(), length + 1) == length) {
+                        path.resize(length);
+                        dropped.push_back(move(path));
+                    }
+                }
+            }
+            for (const auto& path : dropped)
+                openPath(path, asLayer);
             return 0;
         }
         case WM_CLOSE:
@@ -304,13 +335,14 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 command(CANCELFX);
                 return 0;
             }
-            if (replaceDoc())
+            if (closeAllTabs())
                 DestroyWindow(h);
             return 0;
         case WM_DESTROY:
             ready = false;
             KillTimer(h, 1);
             KillTimer(h, 2);
+            KillTimer(h, recovery::timer);
             PostQuitMessage(0);
             return 0;
         }
@@ -338,6 +370,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         return testRun();
 #else
         preferences(false);
+        recentFiles(false);
         hideUI = workspace == 2;
         Gdiplus::GdiplusStartupInput gdi;
         ULONG_PTR token;
@@ -371,6 +404,13 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         int argc = 0;
         auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
         Str path = argc > 1 ? args[1] : L"";
+#ifdef MZ_COMMERCIAL_TEST
+        extern bool recoveryWorker;
+        if (path == L"--recovery-worker") {
+            recoveryWorker = true;
+            path.clear();
+        }
+#endif
         LocalFree(args);
         if (path.empty())
             fresh(demo(), L"分层示例");
@@ -387,6 +427,16 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         ShowWindow(win, show);
         UpdateWindow(win);
         SetTimer(win, 1, 500, nullptr);
+#ifndef MZ_GUI_TEST
+        SetTimer(win, recovery::timer, recovery::interval, nullptr);
+        if (!IsIconic(win) && path.empty()) {
+            for (const auto& entry : recovery::entries())
+                if (recovery::available(entry.path)) {
+                    notice(L"有可用崩溃恢复副本 · 文件 → 打开崩溃恢复副本");
+                    break;
+                }
+        }
+#endif
 #ifdef MZ_GUIDE
         return captureGuide();
 #elif defined(MZ_STUDIO)
@@ -395,6 +445,8 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         return review::run();
 #elif defined(MZ_PERF)
         return perfTest();
+#elif defined(MZ_COMMERCIAL_TEST)
+        return commercialTest();
 #elif defined(MZ_GUI_TEST)
         return guiTest();
 #endif

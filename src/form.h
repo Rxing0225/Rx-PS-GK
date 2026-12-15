@@ -20,6 +20,7 @@ const wchar_t* layoutLabels[] = {L"标准", L"修图", L"专注"};
 P BACK, PANEL, BAR, EDGECLR, SOFT, TXT, MUTED, ACC, TINT, ONACC, RAIL, HOVER, SHADOW;
 int theme = 0, workspace = 0, prevWorkspace = 0;
 bool folded = false;
+bool autoRecoveryPreference = true;
 void applyTheme(int index) {
     theme = clamp(index, 0, 2);
     auto& p = schemes[theme];
@@ -57,7 +58,7 @@ void preferences(bool save) {
     if (save) {
         if (path.empty())
             return;
-        packed = theme + workspace * 4 + prevWorkspace * 16 + int(folded) * 32;
+        packed = theme + workspace * 4 + prevWorkspace * 16 + int(folded) * 32 + int(!autoRecoveryPreference) * 64;
         WritePrivateProfileStringW(L"UI", L"Layout", to_wstring(packed).c_str(), path.c_str());
     } else {
         if (!path.empty())
@@ -66,6 +67,7 @@ void preferences(bool save) {
         workspace = min(2, int((packed >> 2) & 3));
         prevWorkspace = (packed >> 4) & 1;
         folded = (packed & 32) != 0;
+        autoRecoveryPreference = (packed & 64) == 0;
     }
 #endif
 }
@@ -97,6 +99,27 @@ int number(const Str& s, int low, int high) {
     long n = wcstol(s.c_str(), &end, 10);
     check(!s.empty() && end && !*end && n >= low && n <= high, L"输入值超出范围，操作已取消。");
     return int(n);
+}
+bool chooseTextFont(Str& face, int& pixels, bool& heavy) {
+    LOGFONTW font{};
+    font.lfHeight = -S(pixels);
+    font.lfWeight = heavy ? FW_BOLD : FW_NORMAL;
+    font.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy_s(font.lfFaceName, face.c_str(), _TRUNCATE);
+    CHOOSEFONTW dialog{sizeof(dialog)};
+    dialog.hwndOwner = win;
+    dialog.lpLogFont = &font;
+    dialog.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_LIMITSIZE;
+    dialog.nSizeMin = 1;
+    dialog.nSizeMax = 1000;
+    if (!ChooseFontW(&dialog)) {
+        check(CommDlgExtendedError() == 0, L"无法打开系统字体选择器。");
+        return false;
+    }
+    face = font.lfFaceName;
+    pixels = clamp(rnd(abs(font.lfHeight) / dpi), 1, 1500);
+    heavy = font.lfWeight >= FW_SEMIBOLD;
+    return true;
 }
 struct Field {
     Str label, value;
@@ -247,6 +270,16 @@ Str pathDialog(int kind) {
     of.nMaxFile = 4096;
     of.nFilterIndex = 1;
     of.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT | OFN_EXPLORER;
+    if (kind == 7) {
+        of.lpstrTitle = L"保存为新的工作流模板";
+        of.lpstrFilter = L"Rx-PS 工作流模板\0*.rxpt\0";
+        of.lpstrDefExt = L"rxpt";
+        wcsncpy_s(file, origin.empty() ? L"未命名" : stem(origin).c_str(), _TRUNCATE);
+        if (!GetSaveFileNameW(&of))
+            return {};
+        check(ext(file) == L".rxpt", L"模板请用 .rxpt 扩展名。");
+        return file;
+    }
     if (kind >= 3) {
         of.Flags |= OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY;
         of.lpstrTitle = kind == 3   ? L"保存可编辑工程"
@@ -272,7 +305,7 @@ Str pathDialog(int kind) {
         of.lpstrTitle = L"打开图像";
         of.lpstrFilter =
             L"图像与工程\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.gif;*.psd;*.webp;*.rxp;*.dng;*.nef;*."
-            L"nrw;*.cr2;*.cr3;*.arw;*.rw2;*.orf;*.raf;*.pef;*.srw;*.raw;*.3fr;*.iiq;*.rwl\0相机 "
+            L"nrw;*.cr2;*.cr3;*.arw;*.rw2;*.orf;*.raf;*.pef;*.srw;*.raw;*.3fr;*.iiq;*.rwl;*.rxpt\0相机 "
             L"RAW\0*.dng;*.nef;*.nrw;*.cr2;*.cr3;*.arw;*.rw2;*.orf;*.raf;*.pef;*.srw;*.raw;*.3fr;*.iiq;*"
             L".rwl\0所有文件\0*.*\0";
         if (!GetOpenFileNameW(&of))
@@ -292,8 +325,11 @@ Str pathDialog(int kind) {
             return L"";
         if (kind == 1)
             check(ext(file) == L".psd", L"工程请用 .psd 扩展名。");
-        else
-            check(ext(file) != L".psd", L"如需保存为 PSD，请使用文件菜单中的另存为。");
+        else {
+            auto suffix = ext(file);
+            check(suffix == L".png" || suffix == L".jpg" || suffix == L".jpeg" || suffix == L".tif" ||
+                      suffix == L".tiff" || suffix == L".bmp", L"请选择 PNG、JPEG、TIFF 或 BMP 扩展名。");
+        }
     }
     return file;
 }

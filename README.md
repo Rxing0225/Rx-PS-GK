@@ -1,22 +1,35 @@
-# Rx-PS 2.0.0
+# Rx-PS 2.1.0
 
-**Windows x64 离线图像编辑器**　·　中文界面　·　解压即用
+**Windows x64 离线图像编辑器**　·　中文界面　·　免安装　·　无需账号
 
-把一张相机原片调成两份成品。保留一份可改曝光和蒙版的 RXP 工程，再按用途输出透明 PNG、浮点 TIFF 或印刷用 CMYK TIFF。日常的图层合成、裁剪、仿制和曲线调整也可以直接完成。编辑器无需账号、网络或 Python。
+同时打开多份图稿，用钢笔勾选轮廓、蒙版修边、图层组整理素材。把可编辑的 RXP 留给下次修改，再将整批图片导出为 PNG 或 JPEG。处理相机原片或准备印刷时，也可以从同一工程输出带 ICC 的高精度母版。
 
-[**下载 Windows 免安装版**](https://github.com/Rxing0225/Rx-PS/releases/download/v2.0.0/Rx-PS-2.0.0-Windows-x64.zip)　·　[图文教程](docs/guide.md)　·　[2.0 更新记录](CHANGELOG.md)　·　[文件校验值](https://github.com/Rxing0225/Rx-PS/releases/download/v2.0.0/SHA256SUMS.txt)
+[**下载 Windows 免安装版 · 7.81 MB**](https://github.com/Rxing0225/Rx-PS/releases/download/v2.1.0/Rx-PS-2.1.0-Windows-x64.zip)　·　[图文教程](docs/guide.md)　·　[更新记录](CHANGELOG.md)　·　[SHA-256 校验值](https://github.com/Rxing0225/Rx-PS/releases/download/v2.1.0/SHA256SUMS.txt)
 
-![Rx-PS 实机界面，光影练习工程与右侧的智能对象面板](docs/images/studio.png)
+![Rx-PS 2.1 实机界面，钢笔路径、参考线与图层组](docs/images/design.png)
+
+## 2.1 更新了什么
+
+| 工作环节 | 新功能 |
+| --- | --- |
+| 保护工程 | 约每分钟为有修改的文档写入恢复快照。覆盖保存前备份上一版，检测到原工程被外部改写时提示另存 |
+| 多图协作 | 最多 6 个标签，独立撤销、缩放和平移。同尺寸文档间可复制完整图层 |
+| 选区与修图 | 按 `P` 画钢笔路径，调整锚点，回车转选区。按 `J` 用修复画笔处理瑕疵。新增颜色范围、选区扩张与收缩、羽化为蒙版和四角透视副本 |
+| 分层与排版 | Ctrl 单击名称多选，`Ctrl + G` 编组。新增剪贴蒙版、曝光调整层、颜色叠加样式、文本框、字距行距、参考线吸附和对齐分布 |
+| 处理一批图 | `Ctrl + K` 搜索菜单和工具。复用 RXPT 分层模板、尺寸与导出预设。转换文件夹时跳过同名文件，可在文件之间取消 |
+| 交换文件 | 可读 PSD ZIP 和 ZIP 预测压缩。简单单级穿透组和剪贴通过合成比对后可继续编辑。修复剪贴层或隐藏组导致 TIFF 母版漏写透明通道的问题 |
 
 ## 第一次打开
 
-1. 解压整个 Windows 免安装包，双击 **图像编辑器.exe**。把同目录的 **光影练习.rxp** 拖入窗口，用 `Ctrl + Shift + S` 另存一份。
-2. 选中底部的 **暮色 · 浮点天光**，点 **+0.25** 调亮天空。双击带 **S** 的缩略图继续调色，按 `F8` 复核母版预览。
-3. `Ctrl + S` 保存工程。要分享成图，按 `Ctrl + Shift + E` 导出 PNG。需要高位深时，按 `Ctrl + Alt + E` 选择母版格式。
+1. 完整解压便携包，双击 **图像编辑器.exe**。打开同目录的 **光影练习.rxp** 或 **晚风入画.psd**，按 `Ctrl + Shift + S` 另存练习稿。
+2. 选中带 S 标记的图层，双击缩略图调整曝光和白平衡。也可在「图层」菜单新建曝光调整层，用蒙版限定作用范围。
+3. 按 `Ctrl + S` 保留可编辑工程。分享成图按 `Ctrl + Shift + E`，导出高精度母版按 `Ctrl + Alt + E`。断网时可打开包内的 **快速上手.html**。
 
-离线时可打开包内的 **快速上手.html**。想练习改标题，可打开 **晚风入画.psd**，双击带 **T** 的图层缩略图。
+**从 2.0 升级**　2.0.0 只能读 RXP2。程序按实际使用的功能写入 RXP2 至 RXP6。请先另存新稿，保留旧工程、RAW 和源 PSD。普通 PSD 像素副本遇组、剪贴、曝光调整或颜色叠加会合为单层。需要交换简单组和剪贴时，请用「文件 → 导出 PSD 组与剪贴结构」，并检查接收端显示效果。[格式兼容矩阵](docs/compatibility.md) · [恢复、备份和迁移](docs/release-notes.md)
 
-## 2.0 可以做什么
+![光影练习工程及智能对象显影面板](docs/images/studio.png)
+
+## 从显影到交付
 
 | 任务 | 从这里开始 | 留下什么 |
 | --- | --- | --- |
@@ -29,21 +42,12 @@
 
 ## 可选的 Codex Skill
 
-[**下载 Rx-PS 离线修图助手**](https://github.com/Rxing0225/Rx-PS/releases/download/v2.0.0/Rx-PS-2.0.0-Skill.zip)　·　[安装与使用示例](docs/skill.md)　·　[查看 SKILL.md](skills/rx-ps/SKILL.md)
+[下载 Rx-PS 离线修图助手](https://github.com/Rxing0225/Rx-PS/releases/download/v2.1.0/Rx-PS-2.1.0-Skill.zip)　·　[安装和示例](docs/skill.md)　·　[指令正文](skills/rx-ps/SKILL.md)
 
-这个 Skill 会按交付目标给出中文菜单和快捷键，提醒你保留哪些文件。附带一个只读脚本，可检查 RXP 校验值，以及 PSD、PNG、TIFF 的文件头。它独立于编辑器运行。将包内的 `rx-ps` 文件夹放入 `%USERPROFILE%\.codex\skills\`，重新打开 Codex 后试试这句话。
+助手可按用途推荐操作步骤，随附的 Python 脚本可以只读检查 RXP2 至 RXP6 校验值和 PSD、PNG、TIFF 文件头。编辑器可独立离线使用，无需安装 Skill 或 Python。
 
-> 请用 $rx-ps 带我把光影练习里的天空提亮，保留能继续调整的工程，另外导出带 ICC 的 16 位 PNG。告诉我如何验证没有导成 8 位。
+## 构建和测试
 
-## 选格式前请留意
+[完整源码包](https://github.com/Rxing0225/Rx-PS/releases/download/v2.1.0/Rx-PS-2.1.0-Source.zip)　·　[实测结果](docs/verification.md)　·　[原始测试记录与样本](https://github.com/Rxing0225/Rx-PS/releases/download/v2.1.0/Rx-PS-2.1.0-Tests.zip)　·　[编译说明](docs/build.md)　·　[第三方许可](third_party/licenses/使用说明.txt)
 
-- 画笔、文字、普通像素层、蒙版和部分滤镜仍为 8 位。高精度工作优先使用智能对象与母版导出。
-- 外部高位深或 CMYK PSD 仅读取支持的原始或 RLE 合成图。外部原生文字、智能对象、插件效果等不能完整往返。原 PSD 请留存。
-- RXP 保留隐藏内容且旧版无法打开。对外只交付可见画面时，导出合成图。暂无自动崩溃恢复，重要修改请分版保存。
-- 本机的 36 MP 界面与大图回归测得进程工作集峰值 **89.43 MB**。文件复杂度、解码库和系统状态都会影响占用。[实测数据与适用范围](docs/performance.md)
-
-## 构建与核验
-
-[完整源码包](https://github.com/Rxing0225/Rx-PS/releases/download/v2.0.0/Rx-PS-2.0.0-Source.zip)　·　[构建与测试](docs/build.md)　·　[第三方许可](third_party/licenses/使用说明.txt)　·　[全部版本](https://github.com/Rxing0225/Rx-PS/releases)
-
-Windows x64 / C++17 / Win32。在 Visual Studio 2022 的 x64 Native Tools 命令行运行 `build.cmd`。程序使用 Little CMS、LibRaw、LibTIFF 和 zlib，源码包包含相应头文件、静态库、上游源码和许可。免安装版未做代码签名，可用发布页的 SHA-256 检查下载文件。
+原生 Win32 / C++17，主程序约 2.63 MB。七套回归及三组扩展测试通过。界面和大图用例包含 3600 万像素图像的双层导出与重开，本机进程工作集峰值 91.01 MB。实际占用随文件和系统变化。画笔、文字及部分滤镜仍按 8 位处理。程序未签名，请核对下载文件的 SHA-256。

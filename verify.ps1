@@ -7,7 +7,8 @@ foreach ($task in @(
     @('review','Review','review.txt'),
     @('studio','StudioTest','studio.txt'),
     @('perf','PerfTest','timings.csv'),
-    @('guide','Guide','standard.png')
+    @('guide','Guide','standard.png'),
+    @('commercial','CommercialTest','commercial.txt')
 )) {
     $mode,$name,$result = $task
     & (Join-Path $PSScriptRoot 'build.cmd') $mode
@@ -16,6 +17,10 @@ foreach ($task in @(
     New-Item -ItemType Directory -Path $run | Out-Null
     if ($mode -eq 'ui') {
         Copy-Item -LiteralPath (Join-Path $destination 'test\4k.png') -Destination $run
+    }
+    if ($mode -eq 'commercial') {
+        python -B (Join-Path $PSScriptRoot 'tests\psd_fixtures.py') $run
+        if ($LASTEXITCODE) { throw 'Failed to generate independent PSD samples' }
     }
     $exe = Join-Path $PSScriptRoot ('build\' + $name + '.exe')
     $proc = Start-Process -FilePath $exe -WorkingDirectory $run -WindowStyle Hidden -PassThru -Wait

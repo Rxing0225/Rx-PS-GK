@@ -37,7 +37,7 @@ struct Histogram {
     }
 } histogram;
 int inspector() {
-    int x = side + 16, w = W - side - 44, y = 114;
+    int x = side + 16, w = W - side - 44, y = view.y + 12;
     bool photo = workspace == 1;
     int ht = photo ? clamp(H / 10, 62, 108) : clamp(H / 6, 96, 165);
     int height = folded ? 46 : photo ? ht + 146 : ht + 94;
@@ -151,7 +151,7 @@ void dock() {
     if (hideUI)
         return;
     if (previewActive) {
-        plate({side, 114, W - side - 12, H - 162});
+        plate({side, view.y + 12, W - side - 12, H - view.y - 60});
         adjustmentPanel();
         return;
     }
@@ -222,24 +222,24 @@ void dock() {
             int t = y + j * rowH;
             bool active = i == doc.cur;
             Box z{side + 7, t, W - side - 27, rowH - 2};
-            if (active || hover == LAYER + i)
-                rr(z, active ? TINT : SOFT, 8);
+            if (doc.selected(i) || hover == LAYER + i)
+                rr(z, doc.selected(i) ? TINT : SOFT, 8);
             if (active)
                 rr({z.x, t + 8, 3, rowH - 18}, ACC, 2);
             hit(LAYER + i, z,
                 lay.img.obj    ? L"双击缩略图显影    图层菜单可替换内容"
                 : lay.img.type ? L"双击缩略图编辑文字    双击名称改名"
-                               : L"拖动排序    Ctrl 单击载入选区    右键操作");
+                               : L"Shift 连选    Ctrl 点名称多选，点缩略图载入选区");
             icon(lay.visible ? IC_EYE : IC_HIDE, side + 26, t + rowH / 2,
                  lay.visible ? (active ? ACC : TXT) : MUTED, 17);
             hit(EYE + i, {side + 8, t, 34, rowH}, L"显示或隐藏图层");
             int left = side + 46;
             Box pic{left, t + (rowH - 32) / 2, 44, 31};
             thumb(lay.img, pic, active && !doc.masking, i * 2);
-            if (lay.img.type || lay.img.obj) {
+            if (lay.img.type || lay.img.obj || lay.adjustsExposure()) {
                 Box tag{pic.x + pic.w - 15, pic.bottom() - 16, 17, 17};
                 rr(tag, ACC, 5);
-                label(tag, lay.img.obj ? L"S" : L"T", ONACC, 1, smallFont);
+                label(tag, lay.adjustsExposure() ? L"E" : lay.img.obj ? L"S" : L"T", ONACC, 1, smallFont);
             }
             left += 55;
             if (lay.mask.w) {
@@ -248,7 +248,12 @@ void dock() {
                 hit(LMASK + i, maskBox, L"编辑蒙版，黑色隐藏，白色显示");
                 left += 42;
             }
-            label({left, t, W - left - 43, rowH}, lay.name, lay.visible ? TXT : MUTED, 0, smallFont);
+            Str title = (lay.clipped ? Str(L"↳ ") : Str()) + (a(lay.overlay) ? L"fx " : L"") + lay.name;
+            if (!lay.group.empty())
+                label({left, t, W - left - 43, rowH / 2}, (lay.groupHidden ? L"隐藏组 · " : L"组 · ") + lay.group,
+                      lay.groupHidden ? MUTED : ACC, 0, smallFont);
+            int offset = lay.group.empty() ? 0 : rowH / 2;
+            label({left, t + offset, W - left - 43, rowH - offset}, title, lay.shown() ? TXT : MUTED, 0, smallFont);
             if (lay.locked)
                 icon(IC_LOCK, W - 37, t + rowH / 2, MUTED, 15);
             else if (active || hover == LAYER + i)
@@ -299,8 +304,8 @@ void status() {
     if (s.empty() && studio::proofRaster.current())
         s = L"母版预览    ·    F8 返回编辑预览";
     if (s.empty()) {
-        if (tool == STAMP)
-            s = L"Alt + 单击设置仿制源，再拖动画笔";
+        if (tool == STAMP || tool == HEAL)
+            s = tool == STAMP ? L"Alt + 单击设置仿制源，再拖动画笔" : L"Alt + 单击设置修复源，再涂抹目标";
         else if (tool == CROP)
             s = L"拖出范围后按 Enter 应用裁剪";
         else if (tool == TEXTTOOL)
@@ -341,7 +346,7 @@ void tooltip() {
     Control c;
     if (testHit(mx, my, &c) != hover || c.tip.empty())
         return;
-    int w = int(c.tip.size() * 12) + 28, x = clamp(c.box.x + c.box.w / 2 - w / 2, 7, W - w - 8),
+    int w = min(W - 20, int(min<size_t>(c.tip.size(), 4096) * 12) + 28), x = clamp(c.box.x + c.box.w / 2 - w / 2, 7, W - w - 8),
         y = c.box.bottom() + 7;
     if (y > H - 39)
         y = c.box.y - 40;

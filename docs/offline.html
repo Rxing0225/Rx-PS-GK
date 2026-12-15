@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>快速上手 · 2.0.0</title>
+<title>快速上手 · 2.1.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#141815;color:#ebecf3;font:16px/1.85 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}main{max-width:1090px;margin:auto;padding:42px 5% 84px}header{display:flex;align-items:center;gap:12px;color:#faf8f1;font-weight:600}header svg{width:40px;fill:#faf8f1}header span{margin-left:auto;font:14px Segoe UI;color:#aaaebe}h1{font-size:clamp(32px,5vw,48px);line-height:1.25;letter-spacing:-1px;margin:36px 0 12px}h2{font-size:24px;margin-top:40px}p{color:#c3c6d1;margin:8px 0}strong{color:#f4f1ff}img{margin:20px auto 0;width:100%;display:block;border:1px solid #3f434e;border-radius:13px}kbd{background:#313931;color:#ebf4eb;border:1px solid #50515f;border-radius:5px;padding:2px 7px;white-space:nowrap;font:14px/2 "Segoe UI",sans-serif}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:14px;margin-top:25px}section{background:#252b26;border-radius:14px;padding:20px}section b{color:#bce7bd}table{width:100%;text-align:left;border-collapse:collapse}td{border-bottom:1px solid #39413a;padding:10px 8px;vertical-align:top}td:first-child{width:37%;color:#bce7bd}aside{border-left:3px solid #bce7bd;background:#252b26;padding:13px 19px;margin:23px 0;border-radius:0 10px 10px 0}li{color:#c2c6d2;margin:8px 0}footer{color:#989fb3;font-size:13px;margin-top:35px;border-top:1px solid #39413a;padding-top:15px}
 .looks {margin-top:28px}.looks input{position:absolute;opacity:0;pointer-events:none}.looks label{border-radius:10px;cursor:pointer;background:#252b26;color:#c0c9c1;display:inline-block;padding:8px 18px;margin:0 4px 12px 0;font-size:15px}
@@ -10,7 +10,7 @@
 @media(max-width:670px){.looks label{font-size:14px;padding:6px 11px}}
 a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .grid{gap:16px}main>p{max-width:73ch}</style>
 <main>
-<header><svg viewBox="0 0 1024 957"><g transform="translate(-57.3023 -79.6279) scale(11.1628)"><path fill-rule="evenodd" d="M8 10H86L55 41L38 26L26 38L8 22Z M8 39L28 57L39 46L58 64L35 90H8Z M65 45L94 16V39L79 54L94 67V90H51L73 65L55 49Z"/></g></svg><span>2.0.0　/　Windows x64</span></header>
+<header><svg viewBox="0 0 1024 957"><g transform="translate(-57.3023 -79.6279) scale(11.1628)"><path fill-rule="evenodd" d="M8 10H86L55 41L38 26L26 38L8 22Z M8 39L28 57L39 46L58 64L35 90H8Z M65 45L94 16V39L79 54L94 67V90H51L73 65L55 49Z"/></g></svg><span>2.1.0　/　Windows x64</span></header>
 <h1>从原片到交付</h1>
 <p>打开同一文件夹里的 <strong>图像编辑器.exe</strong>，把 <strong>光影练习.rxp</strong> 拖进窗口。选中「暮色 · 浮点天光」，按右侧的 + 0.25 或 − 0.25 观察天空变化。原始数据留在带 S 的智能对象内。</p>
 <a href="images/studio.png"><img src="images/studio.png" alt="实机智能对象面板与 32 位浮点练习工程"></a>
@@ -18,9 +18,30 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <section><b>01　显影和修色</b><p>双击带 S 的缩略图，调整曝光、冷暖、色调、饱和度与对比度。曝光输入 100 表示增加一档。<kbd>Ctrl + M</kbd> 调曲线，<kbd>Enter</kbd> 应用，<kbd>Ctrl + Enter</kbd> 应用到副本。原图可以随时恢复。</p></section>
 <section><b>02　检查合成</b><p>单击底部的 RGB 或 CMYK 字样选择目标空间、位深、渲染意图和黑点补偿。按 <kbd>F8</kbd> 按当前输出设置重新合成画布。再次按下返回。编辑后请再次计算。</p></section>
 <section><b>03　保存和交付</b><p><kbd>Ctrl + S</kbd> 保留可编辑工程。<kbd>Ctrl + Alt + E</kbd> 输出带 ICC 的 TIFF 或 16 位 PNG。仅需普通分享图时，使用 <kbd>Ctrl + Shift + E</kbd> 快速导出 PNG 或 JPEG。</p></section></div>
+<h2>多文档、恢复和批量交付</h2>
+<ul>
+<li><kbd>Ctrl + O</kbd> 可逐个打开文件，或将多个文件拖入窗口。最多 6 个文档，<kbd>Ctrl + Tab</kbd> 切换，<kbd>Ctrl + W</kbd> 关闭。等尺寸文档可通过文件菜单复制完整图层。</li>
+<li>再次覆盖同一工程时，上一版会留为同目录中的 <code>.previous.</code> 文件。异常退出后，在「文件 → 打开崩溃恢复副本」恢复并另存 RXP。</li>
+<li><kbd>Ctrl + N</kbd> 新建画布时可选商品主图、详情页、竖版社媒等尺寸。用「文件 → 批量导出打开的文档」选择 PNG 或 JPEG 预设，同名文件会保留。</li>
+<li>整理好可复用的图层后，选「文件 → 保存为工作流模板」。打开 .rxpt 即从模板建立新稿，首次保存时选择新的 RXP 路径。</li>
+<li>选「颜色范围」找到全画布的近似颜色。可先扩张或收缩选区，再用「选区羽化为蒙版」制作软边。按 Shift 点击图层行多选，可批量显隐、锁定和对齐。通过视图菜单添加参考线并启用吸附。</li>
+<li>文字工具顶部的字体按钮可打开本机字体列表和预览。应用只保存当前支持的字体名、字号和粗体。</li>
+<li><kbd>Ctrl + K</kbd> 搜索当前可用的菜单、工具和快捷键。参考线与吸附设置随 RXP6 保存。高精度图稿使用母版导出。</li>
+</ul>
+<h2>用路径和图层组整理一张海报</h2>
+<p>打开分层示例。按住 Ctrl 单击两个图层的<strong>名称</strong>，按 <kbd>Ctrl + G</kbd> 输入组名。通过「图层 → 显示当前组」整体隐藏或恢复，组内各层原有的眼睛开关会保留。要改组名，先选中同组图层，再按 Ctrl + G。<kbd>Ctrl + Shift + G</kbd> 取消编组。</p>
+<a href="images/design.png"><img loading="lazy" src="images/design.png" alt="工具栏底部的修复画笔与钢笔、四个曲线锚点、蓝色参考线和图层组"></a>
+<p>按 <kbd>P</kbd>，在画布上单击加锚点，按下并拖动可拉出对称手柄。Ctrl 拖动锚点可以改位置，退格键去掉末点。三个以上锚点按回车将闭合轮廓转为选区。可接着选择「选择 → 选区羽化为蒙版」。再次按 P 继续编辑原路径。每个工程有一条工作路径，最多 256 个锚点。</p>
+<p>选中图像或文字的缩略图，打开「图层 → 图层样式 · 颜色叠加」。输入六位色值和强度，保留原像素和透明度。强度调到 0 即移除。选择文字层还可以在「段落宽度与对齐」调附加字距与行距，单位为像素。设置额外行距时文本按可容纳的字符换行。</p>
+<p>保存工程时，编组、非零颜色叠加、路径、参考线、开启吸附或非零文字间距会启用 RXP6。旧版不能读取 RXP6。请先另存工作稿。</p>
+<h2>修复与透视</h2>
+<p>在普通像素图层按 <kbd>Ctrl + J</kbd> 复制一层，按 <kbd>J</kbd> 切换修复画笔。按住 Alt 单击邻近的干净纹理，松开 Alt 后涂抹瑕疵。画笔按边缘样本校正源与目标的色差，保留目标透明度。跨越强烈明暗边界时，请缩小笔径并重新取样。智能对象先用「图层 → 创建 8 位像素副本」。</p>
+<p>需要给包装贴图时，取消选区，选中未参与剪贴的图层。打开「编辑 → 四角透视副本」，从左上角开始顺时针输入画布四角的目标坐标。输出为 8 位像素副本，原层会隐藏保留。画布外部分被裁切，四边形不能交叉或内凹。</p>
+<h2>把整个目录转换为交付图</h2>
+<p>「文件 → 批量转换文件夹」读取输入目录当前层的 PNG、JPEG、BMP、TIFF 和 RXP，选用 PNG 或白底 JPEG，再指定不同的输出目录。仅读磁盘上已保存的内容，TIFF 仅首页。输出 8 位 sRGB 合成，保留原文件名并追加扩展名。目标已存在时跳过，取消在当前文件完成后生效。每批最多 1000 个文件，跳过隐藏、系统、离线和重解析项。</p>
 <h2>哪种文件适合这次交付</h2>
 <table>
-<tr><td>RXP 分层工程</td><td>保存智能对象的嵌入源、变换、显影、调整、ICC、文字、普通图层与蒙版。复制图层共享源数据，替换其中一份不会改动另一份。另存时不包含撤销历史。旧版无法读取 RXP。</td></tr>
+<tr><td>RXP 分层工程</td><td>保存智能对象的嵌入源、变换、显影、调整、ICC、文字、普通图层与蒙版。复制图层共享源数据，替换其中一份不会改动另一份。另存时不包含撤销历史。2.0.0 能读 RXP2，1.1.0 不能读取 RXP。</td></tr>
 <tr><td>印刷和高精度母版</td><td>选 TIFF。RGB 或 CMYK 支持 8 位、16 位整数和 32 位浮点。可见图层在目标空间逐行合成。保留透明区域时会写额外的 Alpha 通道。印厂只收四通道时，请加不透明白底并确认实际交付规格。</td></tr>
 <tr><td>16 位 PNG</td><td>适合带透明度的 RGB 交付，含 ICC。负值与超亮值在整数输出时截断。留存超范围光照数据请选择 32 位浮点 TIFF。</td></tr>
 <tr><td>PSD 像素副本</td><td>以 8 位 RGB 图层交换图像。不会保留本程序的智能对象源、浮点值和高精度操作。不要用它覆盖原始工程。</td></tr>
@@ -57,24 +78,27 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <div class="grid">
 <section><b>01　打开与置入</b><p><kbd>Ctrl + N</kbd> 新建画布，<kbd>Ctrl + O</kbd> 打开本地图片。要把另一张图放到当前画布，按 <kbd>Ctrl + Shift + O</kbd> 或按住 Shift 拖入文件。</p></section>
 <section><b>02　试着移动飞鸟</b><p>选中右侧“飞鸟”层，按 <kbd>V</kbd>，拖动图像即可移动。拖角点等比缩放，拖上方圆点旋转，按住 Shift 以 15° 为间隔旋转。</p></section>
-<section><b>03　保存与导出</b><p><kbd>Ctrl + S</kbd> 保存普通 PSD 或智能 RXP 工程。<kbd>Ctrl + Shift + E</kbd> 导出合成图片。PNG 保留透明背景，JPEG 和 BMP 将透明区铺白。</p></section>
+<section><b>03　保存与导出</b><p><kbd>Ctrl + S</kbd> 保存可编辑的 RXP 工程。若提示原工程已被外部改写，按 <kbd>Ctrl + Shift + S</kbd> 另存。<kbd>Ctrl + Shift + E</kbd> 导出合成图片。PNG 保留透明背景，JPEG 和 BMP 将透明区铺白。</p></section>
 </div>
 <h2>跟着做一次　/　晚霞与飞鸟</h2>
 <p>打开「文件 → 打开分层示例」，在右侧选中「飞鸟」。按 <kbd>V</kbd>，把鸟群往右下拖到落日前。用方向键微调，点图看大图。</p>
 <a href="images/birds.png"><img loading="lazy" src="images/birds.png" alt="移动工具的变换框已移至太阳前方"></a>
 <p style="margin-top:24px">按 <kbd>B</kbd> 离开移动工具，点右上角「修图」。滚到图层列表底部，选中「暮色 · 天光」。按 <kbd>Ctrl + M</kbd>，点中间调右侧数字，把 128 改成 160。点击「查看原图」来回比较，按 <kbd>Enter</kbd> 应用。</p>
 <a href="images/curves.png"><img loading="lazy" src="images/curves.png" alt="曲线调整面板，阴影 64、中间调 160、高光 192"></a>
-<aside>按 Tab 检查构图。用 Ctrl + S 保存「晚霞.psd」，留着下次继续修改。用 Ctrl + Shift + E 导出「晚霞.png」，这份适合分享。</aside>
+<aside>按 Tab 检查构图。用 Ctrl + S 保存「晚霞.rxp」，留着下次继续修改。用 Ctrl + Shift + E 导出「晚霞.png」，这份适合分享。</aside>
 <h2>试一次可编辑的海报</h2>
 <p>在文件夹中找到 <strong>晚风入画.psd</strong>，把它拖进编辑器。右侧顶层缩略图带有 T 标记。双击该缩略图或选中后按 <kbd>Ctrl + Enter</kbd>，试着把标题改成「夏夜来信」，输入 <kbd>\n</kbd> 可以换行。双击名称仍可改图层名。</p>
+<p>选中文字层后，在「图层 → 段落宽度与对齐」输入文本框宽度，文字会自动换行，可选左对齐、居中或右对齐。宽度为 0 时使用点文字。带段落文本框的工程至少使用 RXP3。</p>
+<p>将素材层放在基底上方，选择「图层 → 剪贴至下方基底」。基底的透明度决定剪贴可见范围。只用剪贴时保存为 RXP4。常规 PSD 像素副本为单层合成，保留简单结构请改选「导出 PSD 组与剪贴结构」。</p>
 <a href="images/typography.png"><img src="images/typography.png" alt="顶层文字和带 T 的缩略图"></a>
 <p>按 <kbd>V</kbd>，按住 Ctrl 单击画布上的内容，选中指针下方最上面的可见未锁定层。方向键微移，Shift 加方向键移动 10 像素。在没有选区时可用「图层 → 图层居中」。选择文字层后仍可平移和改字。</p>
 <p>选中背景层，按 <kbd>Ctrl + M</kbd> 打开曲线。上下拖动三处控制点。按 <kbd>Ctrl + Enter</kbd> 或点击顶部「应用到副本」，保留原图层并隐藏它，防止半透明内容重叠。按 Enter 直接应用，Esc 放弃调整。</p>
 <a href="images/copy.png"><img loading="lazy" src="images/copy.png" alt="曲线节点和应用到副本按钮"></a>
 <aside>文字随 PSD 保存为普通像素与本程序的私有文字参数。其他软件可能只保留像素。PSD 中含完整原文，分享前可用「图层 → 文字转为像素」或直接导出合成图片。直接绘画、应用滤镜、裁剪、旋转和缩放会把文字转为像素。需要继续改字时请先复制图层。</aside>
 <h2>图层操作</h2>
+<p>在「图层 → 新建曝光调整层」输入 100，提高下方合成一档曝光。双击 E 缩略图可再调。添加蒙版后用黑色取消局部效果，用灰色减弱效果，也可以降低图层不透明度。带曝光层的工程至少以 RXP5 保存，导出 PSD 时合为一个像素层。</p>
 <div class="grid">
-<section><b>载入选区</b><p>Ctrl 单击图层行选中非透明像素。Ctrl 单击蒙版缩略图选中非黑区域。这里使用二值选区。</p></section>
+<section><b>载入选区</b><p>Ctrl 单击图层缩略图选中非透明像素。Ctrl 单击蒙版缩略图选中非黑区域。这里使用二值选区。</p></section>
 <section><b>应用蒙版</b><p>「图层 → 应用蒙版和不透明度」将当前蒙版及图层不透明度合入像素，移除蒙版并把不透明度设为 100%。</p></section>
 <section><b>盖印可见图层</b><p><kbd>Ctrl + Alt + Shift + E</kbd> 在顶部创建一张当前合成图。原图层保留。若背景透明，盖印层与原图层同时显示会叠加。</p></section>
 </div>
@@ -87,12 +111,12 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <tr><td>填充与形状</td><td><kbd>G</kbd> 油漆桶，<kbd>U</kbd> 线性或径向渐变，<kbd>K</kbd> 直线，<kbd>R</kbd> 矩形，<kbd>Y</kbd> 椭圆。按住 Shift 约束形状比例或直线方向。<kbd>T</kbd> 单击放置文字，输入 <kbd>\n</kbd> 换行。本程序创建的文字层可在本程序重开后继续编辑。</td></tr>
 <tr><td>调整与变换</td><td><kbd>Ctrl + T</kbd> 输入精确变换值，<kbd>Ctrl + Alt + I</kbd> 修改图像大小，<kbd>Ctrl + Alt + C</kbd> 调整画布。普通像素层移动、置入、变换时，超出画布的部分会被裁掉，建议先扩大画布或复制图层。</td></tr>
 <tr><td>颜色与滤镜</td><td><kbd>Ctrl + L</kbd> 色阶，<kbd>Ctrl + M</kbd> 三点曲线，<kbd>Ctrl + U</kbd> 色相与饱和度，<kbd>Ctrl + B</kbd> 色彩平衡，<kbd>Ctrl + I</kbd> 反相。调节时可查看原图，Enter 应用，Ctrl + Enter 应用到副本，Esc 取消。滤镜菜单另有模糊、锐化、浮雕、马赛克、杂色等。</td></tr>
-<tr><td>恢复与记录</td><td><kbd>Ctrl + Z</kbd> 撤销，<kbd>Ctrl + Shift + Z</kbd> 重做。点击“历史”跳回某一步。最多保留 40 步，复杂工程会提前释放旧记录。没有自动恢复，请及时保存。</td></tr>
+<tr><td>恢复与记录</td><td><kbd>Ctrl + Z</kbd> 撤销，<kbd>Ctrl + Shift + Z</kbd> 重做。点击“历史”跳回某一步。最多保留 40 步，复杂工程会提前释放旧记录。恢复快照约每分钟写入本机。异常退出后从「文件 → 打开崩溃恢复副本」恢复，仍请及时手动保存。</td></tr>
 </table>
 <h2>文件兼容性</h2>
-<aside>复杂 PSD 请保留原件。若读取时检测到不支持的图层或效果，会阻止保存回原路径。打开外部 PSD 后首次保存会建议使用副本名。确认文件名和位置后再保存。导出合成图片不会替代保存工程。</aside>
+<aside>复杂 PSD 请保留原件。打开外部 PSD 后请另存 RXP，应用会阻止覆盖导入原件。通过「文件 → PSD 兼容性报告」查看导入情况。确认文件名和位置后再保存。导出合成图片不会替代保存工程。</aside>
 <p>适合常见 8 位 RGB 图片。可读写 PNG、JPEG、BMP、TIFF，读取 GIF 第一帧。其他格式能否打开取决于系统本地解码器。普通快速绘图为 8 位。高位深 TIFF 请使用左上原点、交错连续通道、分条存储。ICC 支持 RGB 和 CMYK 的常见设备及色彩空间配置。原始 EXIF、拍摄信息及专色不会完整保留。</p>
-<p>支持 8 位 RGB 的普通像素 PSD、图层不透明度、可见性、12 种混合模式、灰度蒙版及中文图层名。支持原始或 RLE 通道，写入为无损 RLE。复杂 PSD 可能只读出合成预览、缺少效果或无法打开。不能原样保留外部 Photoshop 的原生文字对象、图层组、智能对象、调整图层、矢量路径和插件。16 位、32 位及 CMYK PSD 支持读取标准原始或 RLE 合成预览，不能恢复全部图层，且不支持 ZIP 合成流。</p>
+<p>支持 8 位 RGB 的普通像素 PSD、图层不透明度、可见性、12 种混合模式、灰度蒙版及中文图层名。支持原始、RLE、ZIP 和 ZIP 预测通道，写入为无损 RLE。复杂 PSD 可能只读出合成预览、缺少效果或无法打开。不能原样保留外部 Photoshop 的原生文字对象、嵌套组、智能对象、调整图层、矢量路径和插件。16 位、32 位及 CMYK PSD 可读原始、RLE、ZIP 和 ZIP 预测合成预览。部分简单剪贴 PSD 经合成比对后可编辑，具体可查看兼容性报告。部分单级穿透组也能通过合成比对后保留。多级组和其他复杂剪贴使用合成预览。</p>
 <h2>内存和暂存盘</h2>
 <ul>
 <li>单击底部的内存数字，查看进程工作集、峰值、私有提交量和 Windows 的限制状态。小绿点表示两项限制都已启用，黄色表示至少一项不可用。</li>

@@ -3,7 +3,7 @@
 #include "psd_master.h"
 #include "master_preview.h"
 namespace studio {
-// RXP2: lengths and scalar integers in network order. Packed rows are little-endian.
+// Project revisions use network-order fields and little-endian pixel grids.
 // Each independent zlib record has an Adler32. A CRC covers metadata and row payloads.
 struct Archive {
     Bin f;
@@ -146,10 +146,30 @@ struct Archive {
             im = preview(move(o), w, h);
     }
     void run(Doc& d) {
-        if (writing)
-            f.tag("RXP2");
-        else
-            check(f.str(4) == "RXP2", L"工程文件版本不支持。");
+        bool paragraphFields = false;
+        bool layerFlags = false;
+        bool exposureFields = false, design = false;
+        if (writing) {
+            paragraphFields = any_of(d.layers.begin(), d.layers.end(), [](const Layer& layer) {
+                return layer.img.type && layer.img.type->paragraphWidth > 0;
+            });
+            design = d.hasGroups() || d.hasStyles() || d.snapGuides || !d.path.empty() ||
+                     !d.verticalGuides.empty() || !d.horizontalGuides.empty() ||
+                     any_of(d.layers.begin(), d.layers.end(), [](const Layer& l) {
+                         return l.img.type && (l.img.type->tracking || l.img.type->leading);
+                     });
+            exposureFields = design || d.hasExposure();
+            layerFlags = exposureFields || d.hasClipping();
+            paragraphFields |= layerFlags;
+            f.tag(design ? "RXP6" : exposureFields ? "RXP5" : layerFlags ? "RXP4" : paragraphFields ? "RXP3" : "RXP2");
+        } else {
+            auto signature = f.str(4);
+            design = signature == "RXP6";
+            exposureFields = design || signature == "RXP5";
+            layerFlags = exposureFields || signature == "RXP4";
+            paragraphFields = layerFlags || signature == "RXP3";
+            check(paragraphFields || signature == "RXP2", L"工程文件版本不支持。");
+        }
         field(d.w, 1, 16384);
         field(d.h, 1, 16384);
         dimensions(d.w, d.h);
@@ -158,6 +178,26 @@ struct Archive {
         field(d.cur, 0, count - 1);
         if (!writing)
             d.layers.resize(count);
+        if (design) {
+            flag(d.snapGuides);
+            auto guides = [&](vector<int>& lines, int limit) {
+                int n = int(lines.size());
+                field(n, 0, 32);
+                if (!writing)
+                    lines.resize(n);
+                for (auto& position : lines)
+                    field(position, 0, limit);
+            };
+            guides(d.verticalGuides, d.w);
+            guides(d.horizontalGuides, d.h);
+            int nodes = int(d.path.size());
+            field(nodes, 0, 256);
+            if (!writing)
+                d.path.resize(nodes);
+            for (auto& p : d.path)
+                for (int* v : {&p.x, &p.y, &p.dx, &p.dy})
+                    field(*v, -65536, 65536);
+        }
         bool configured = bool(d.output);
         flag(configured);
         if (configured) {
@@ -174,27 +214,60 @@ struct Archive {
             text(l.name);
             flag(l.visible);
             flag(l.locked);
+            if (layerFlags)
+                flag(l.clipped);
             field(l.mode, 0, modeCount - 1);
             field(l.opacity, 0, 255);
-            bool obj = bool(l.img.obj);
-            flag(obj);
-            if (obj)
-                object(l.img, d.w, d.h);
-            else {
-                grid(l.img, d.w, d.h);
-                bool type = bool(l.img.type);
-                flag(type);
-                if (type) {
-                    TypeSpec spec = l.img.type ? *l.img.type : TypeSpec{};
-                    text(spec.face);
-                    text(spec.content);
-                    field(spec.size, 1, 1500);
-                    field(spec.x, -65536, 65536);
-                    field(spec.y, -65536, 65536);
-                    flag(spec.bold);
-                    bytes(&spec.ink, 4);
-                    if (!writing)
-                        l.img.type = make_shared<TypeSpec>(move(spec));
+            if (exposureFields) {
+                field(l.exposure, -1200, Layer::noExposure);
+                check(!l.adjustsExposure() || (!l.clipped && !l.mode), L"曝光调整层参数无效。");
+            }
+            if (design) {
+                text(l.group);
+                flag(l.groupHidden);
+                bytes(&l.overlay, 4);
+                check(l.group.size() <= 120 && (!l.groupHidden || !l.group.empty()) &&
+                          (!l.adjustsExposure() || !l.overlay), L"图层组或图层样式参数无效。");
+                for (const auto& previous : d.layers) {
+                    if (&previous == &l)
+                        break;
+                    check(previous.group != l.group || previous.groupHidden == l.groupHidden,
+                          L"同一组的显示状态不一致。");
+                }
+            }
+            if (l.adjustsExposure()) {
+                if (!writing)
+                    l.img = Grid(d.w, d.h);
+            } else {
+                bool obj = bool(l.img.obj);
+                flag(obj);
+                if (obj)
+                    object(l.img, d.w, d.h);
+                else {
+                    grid(l.img, d.w, d.h);
+                    bool type = bool(l.img.type);
+                    flag(type);
+                    if (type) {
+                        TypeSpec spec = l.img.type ? *l.img.type : TypeSpec{};
+                        text(spec.face);
+                        text(spec.content);
+                        field(spec.size, 1, 1500);
+                        field(spec.x, -65536, 65536);
+                        field(spec.y, -65536, 65536);
+                        flag(spec.bold);
+                        bytes(&spec.ink, 4);
+                        if (paragraphFields) {
+                            field(spec.paragraphWidth, 0, 16384);
+                            field(spec.paragraphAlign, 0, 2);
+                            check(spec.paragraphWidth || !spec.paragraphAlign, L"文字段落参数无效。");
+                        }
+                        if (design) {
+                            field(spec.tracking, 0, 300);
+                            field(spec.leading, 0, 1500);
+                        }
+                        if (!writing)
+                            l.img.type = make_shared<TypeSpec>(move(spec));
+                    }
                 }
             }
             bool mask = l.mask.w != 0;
@@ -214,9 +287,9 @@ Doc readProject(const Str& path) {
     Archive(path, false).run(d);
     return d;
 }
-void writeProject(const Str& path) {
+void writeProject(const Str& path, const Doc& data = doc) {
     // Writing uses a value snapshot. Layer buffers and source blocks are shared.
-    Doc snapshot = doc;
+    Doc snapshot = data;
     Archive(path, true).run(snapshot);
 }
 Doc load(const Str& path) {

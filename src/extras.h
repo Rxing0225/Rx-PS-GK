@@ -157,15 +157,63 @@ Grid renderType(const TypeSpec& t) {
         }
     } scope{buf.dc, font, SelectObject(buf.dc, font)};
     SetTextColor(buf.dc, RGB(255, 255, 255));
-    RECT rc{};
-    DrawTextW(buf.dc, str.c_str(), -1, &rc, DT_CALCRECT | DT_NOPREFIX);
+    const bool paragraph = t.paragraphWidth > 0;
+    if (t.tracking)
+        SetTextCharacterExtra(buf.dc, t.tracking);
+    UINT flags = DT_NOPREFIX;
+    if (paragraph) {
+        flags |= DT_WORDBREAK;
+        if (t.paragraphAlign == 1)
+            flags |= DT_CENTER;
+        else if (t.paragraphAlign == 2)
+            flags |= DT_RIGHT;
+    }
+    RECT rc{0, 0, t.paragraphWidth, 0};
+    DrawTextW(buf.dc, str.c_str(), -1, &rc, DT_CALCRECT | flags);
+    const int right = paragraph ? t.paragraphWidth : int(rc.right) + t.size;
+    // Extra leading uses explicit baselines. Keep the original DrawText layout for older recipes.
+    vector<Str> lines;
+    TEXTMETRICW metrics{};
+    int lineStep = 0;
+    if (t.leading) {
+        check(GetTextMetricsW(buf.dc, &metrics) != 0, L"无法测量行高。");
+        lineStep = metrics.tmHeight + t.leading;
+        for (size_t pos = 0; pos <= str.size();) {
+            auto end = str.find(L'\n', pos);
+            if (end == Str::npos)
+                end = str.size();
+            if (pos == end)
+                lines.emplace_back();
+            while (pos < end) {
+                int n = int(end - pos);
+                if (paragraph) {
+                    SIZE size{};
+                    check(GetTextExtentExPointW(buf.dc, str.data() + pos, n, right, &n, nullptr, &size) != 0,
+                          L"无法测量文字宽度。");
+                    n = max(1, n);
+                    if (pos + n < end && IS_HIGH_SURROGATE(str[pos + n - 1]) && IS_LOW_SURROGATE(str[pos + n]))
+                        n = n > 1 ? n - 1 : 2;
+                }
+                lines.push_back(str.substr(pos, n));
+                pos += n;
+            }
+            pos = end + 1;
+        }
+        rc.bottom = int(lines.size()) * lineStep;
+    }
     int x = t.x, y = t.y;
     for (int j = max(0, y); j < min(doc.h, y + int(rc.bottom) + 10); j += buf.h)
-        for (int i = max(0, x); i < min(doc.w, x + int(rc.right) + t.size); i += buf.w) {
+        for (int i = max(0, x); i < min(doc.w, x + right); i += buf.w) {
             GdiFlush();
             fill_n(buf.ptr, buf.w * buf.h, 0);
-            RECT z{x - i, y - j, x - i + rc.right + t.size, y - j + rc.bottom + 10};
-            DrawTextW(buf.dc, str.c_str(), -1, &z, DT_NOPREFIX | DT_NOCLIP);
+            RECT z{x - i, y - j, x - i + right, y - j + rc.bottom + 10};
+            if (!lineStep)
+                DrawTextW(buf.dc, str.c_str(), -1, &z, paragraph ? flags : flags | DT_NOCLIP);
+            else
+                for (int k = max(0, (j - y) / lineStep); k < int(lines.size()) && y + k * lineStep < j + buf.h; ++k) {
+                    RECT line{x - i, y + k * lineStep - j, x - i + right, y + (k + 1) * lineStep - j};
+                    DrawTextW(buf.dc, lines[k].c_str(), -1, &line, (flags & ~DT_WORDBREAK) | DT_SINGLELINE);
+                }
             GdiFlush();
             for (int yy = j; yy < min(img.h, j + buf.h); ++yy)
                 for (int xx = i; xx < min(img.w, i + buf.w); ++xx) {
@@ -179,19 +227,27 @@ Grid renderType(const TypeSpec& t) {
 }
 void setType(TypeSpec spec, bool replace) {
     check(!spec.content.empty() && !spec.face.empty(), L"请输入文字和字体。");
+    check(spec.tracking >= 0 && spec.tracking <= 300 && spec.leading >= 0 && spec.leading <= 1500 &&
+              spec.paragraphWidth >= 0 && spec.paragraphWidth <= 16384 && spec.paragraphAlign >= 0 &&
+              spec.paragraphAlign <= 2, L"文字段落参数无效。");
     if (replace) {
         doc.editable();
         check(doc.layer().img.type != nullptr, L"该图层没有可编辑文字。");
     }
     auto next = renderType(spec);
     beginEdit(replace ? L"编辑文字" : L"文字图层");
-    if (!replace)
-        doc.add(Layer(spec.content.substr(0, 26), doc.w, doc.h));
-    else if (doc.layer().name == doc.layer().img.type->content.substr(0, 26))
-        doc.layer().name = spec.content.substr(0, 26);
-    doc.layer().img = move(next);
-    doc.masking = false;
-    commit();
+    try {
+        if (!replace)
+            doc.add(Layer(spec.content.substr(0, 26), doc.w, doc.h));
+        else if (doc.layer().name == doc.layer().img.type->content.substr(0, 26))
+            doc.layer().name = spec.content.substr(0, 26);
+        doc.layer().img = move(next);
+        doc.masking = false;
+        commit();
+    } catch (...) {
+        rollback();
+        throw;
+    }
 }
 void addText(int x, int y, Str str) {
     if (!str.empty())

@@ -1,6 +1,13 @@
 #pragma once
 #include "commands.h"
+#ifdef MZ_GUI_TEST
+bool useLiveModifiers = true;
+#endif
 bool down(int key) {
+#ifdef MZ_GUI_TEST
+    if (!useLiveModifiers && (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU))
+        return false;
+#endif
     return GetKeyState(key) < 0;
 }
 void damage(int x, int y, int w, int h) {
@@ -138,12 +145,22 @@ void mouseStart(bool middle = false) {
     if (id && !middle) {
         if (down(VK_CONTROL) && ((id >= LAYER && id < LAYER + 40) || (id >= LMASK && id < LMASK + 40))) {
             bool mask = id >= LMASK;
+            if (!mask && mx >= side + 90) {
+                doc.toggleLayer(id - LAYER);
+                refresh();
+                return;
+            }
             auto& l = doc.layers.at(id - (mask ? LMASK : LAYER));
             loadAlpha(mask ? l.mask : l.img, mask);
             notice(mask ? L"已选择蒙版中非黑色区域" : L"已选择图层中所有非透明像素");
             return;
         }
         if (id >= LAYER && id < LAYER + 40) {
+            if (down(VK_SHIFT)) {
+                doc.extendLayers(id - LAYER);
+                refresh();
+                return;
+            }
             doc.select(id - LAYER);
             movingLayer = overLayer = doc.cur;
             startRowY = py;
@@ -181,7 +198,7 @@ void mouseStart(bool middle = false) {
         doc.area().inside(ax, ay)) {
         for (int k = int(doc.layers.size()) - 1; k >= 0; --k) {
             auto& lay = doc.layers[k];
-            if (lay.visible && !lay.locked && a(lay.composite(0, ax, ay))) {
+            if (lay.shown() && !lay.locked && a(lay.composite(0, ax, ay))) {
                 doc.select(k);
                 focusLayer();
                 break;
@@ -195,10 +212,10 @@ void mouseStart(bool middle = false) {
     }
     if (t != HAND && !xf.handle && !doc.area().inside(ax, ay))
         return;
-    if (t == STAMP && down(VK_MENU)) {
+    if ((t == STAMP || t == HEAL) && down(VK_MENU)) {
         srcX = ax;
         srcY = ay;
-        notice(L"已设定仿制源");
+        notice(t == HEAL ? L"已设定修复源" : L"已设定仿制源");
         return;
     }
     if ((down(VK_MENU) || t == PICK) && t != HAND && doc.area().inside(ax, ay)) {
@@ -210,12 +227,23 @@ void mouseStart(bool middle = false) {
         notice(L"已采样  " + hex(fg));
         return;
     }
+    if (t == PEN_TOOL) {
+        startNode(ax, ay, down(VK_CONTROL));
+        drag = TOOL + t;
+        SetCapture(win);
+        refresh();
+        return;
+    }
+    if (t == HEAL && (doc.masking || doc.target().type)) {
+        notice(L"修复画笔需要普通像素图层，请先复制并转为像素。");
+        return;
+    }
     if (t == TEXTTOOL) {
         editTypeDialog(ax, ay, false);
         changed();
         return;
     }
-    if (doc.target().obj && (t == FILL || t == STAMP || t == ERASE || t == BRUSH || t == GRAD ||
+    if (doc.target().obj && (t == FILL || (t == STAMP || t == HEAL) || t == ERASE || t == BRUSH || t == GRAD ||
                              t == LINE || t == RECTANGLE || t == ELLIPSE)) {
         notice(L"请新建图层绘制，或使用「图层 → 创建 8 位像素副本」。");
         return;
@@ -225,15 +253,15 @@ void mouseStart(bool middle = false) {
         changed();
         return;
     }
-    if (t == MOVE || t == STAMP || t == ERASE || t == BRUSH || t == GRAD || t == LINE ||
+    if (t == MOVE || (t == STAMP || t == HEAL) || t == ERASE || t == BRUSH || t == GRAD || t == LINE ||
         t == RECTANGLE || t == ELLIPSE)
         doc.editable();
-    if (t == STAMP) {
+    if ((t == STAMP || t == HEAL)) {
         check(srcX >= 0, L"请先按住 Alt 并单击画布，设置仿制源。");
         cloneX = srcX - ax;
         cloneY = srcY - ay;
     }
-    if (t == STAMP || t == ERASE || t == BRUSH) {
+    if ((t == STAMP || t == HEAL) || t == ERASE || t == BRUSH) {
         if (studio::proofRaster.current()) {
             studio::proofRaster.off();
             refresh();
@@ -279,7 +307,7 @@ void mouseMove(int x, int y) {
                 for (auto& c : controls)
                     if (c.id == old || c.id == id)
                         damage(S(c.box.x) - 3, S(c.box.y) - 3, S(c.box.w) + 7, S(c.box.h) + 7);
-        } else if ((tool == BRUSH || tool == ERASE || tool == STAMP) && !holdingSpace &&
+        } else if ((tool == BRUSH || tool == ERASE || (tool == STAMP || tool == HEAL)) && !holdingSpace &&
                    (view.inside(mx, my) || dev(view).inside(xp, yp)))
             region();
         return;
@@ -312,7 +340,7 @@ void mouseMove(int x, int y) {
     }
     if (i == bx && j == by)
         return;
-    if (t == BRUSH || t == ERASE || t == STAMP) {
+    if (t == BRUSH || t == ERASE || (t == STAMP || t == HEAL)) {
         stroke(bx, by, i, j);
         bx = i;
         by = j;
@@ -335,6 +363,8 @@ void mouseMove(int x, int y) {
     }
     bx = i;
     by = j;
+    if (t == PEN_TOOL)
+        dragNode(i, j);
     if (t == MOVE)
         xf.calculate(down(VK_SHIFT));
     refresh();
@@ -372,10 +402,12 @@ void mouseEnd(int x, int y) {
         return;
     }
     auto box = between(ax, ay, bx, by).cut(doc.area());
-    if (t == BRUSH || t == ERASE || t == STAMP) {
+    if (t == BRUSH || t == ERASE || (t == STAMP || t == HEAL)) {
         coverage = {};
         commit(false);
     }
+    if (t == PEN_TOOL)
+        commit(false);
     if (t == RECTSEL || t == CROP || t == OVALSEL) {
         if (box.w > 1 || box.h > 1) {
             if (t == OVALSEL)
@@ -419,6 +451,18 @@ void keypress(int key) {
     int id = 0;
     if (ctrl) {
         switch (key) {
+        case VK_TAB:
+            id = shift ? TAB_PREV : TAB_NEXT;
+            break;
+        case 'G':
+            id = shift ? BREAK_GROUP : MAKE_GROUP;
+            break;
+        case 'K':
+            id = COMMAND_SEARCH;
+            break;
+        case 'W':
+            id = TAB_CLOSE;
+            break;
         case 'O':
             id = alt ? PLACESTUDIO : shift ? PLACE : OPEN;
             break;
@@ -450,7 +494,7 @@ void keypress(int key) {
             id = shift && alt ? STAMPVISIBLE : alt ? MASTEROUT : shift ? EXPORT : MERGE;
             break;
         case VK_RETURN:
-            id = doc.layer().img.obj ? GRADEOBJ : EDITTYPE;
+            id = doc.layer().adjustsExposure() ? EDIT_EXPOSURE : doc.layer().img.obj ? GRADEOBJ : EDITTYPE;
             break;
         case 'J':
             id = DUP;
@@ -522,11 +566,20 @@ void keypress(int key) {
             return;
         case VK_BACK:
         case VK_DELETE:
+            if (tool == PEN_TOOL && !doc.path.empty()) {
+                beginEdit(L"撤销末尾锚点");
+                doc.path.pop_back();
+                commit(false);
+                changed();
+                return;
+            }
             id = CLEAR;
             break;
         case VK_RETURN:
             if (tool == CROP)
                 id = CROPNOW;
+            if (tool == PEN_TOOL)
+                id = PATH_SELECT;
             break;
         case VK_TAB:
             id = TOGGLEUI;

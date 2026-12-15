@@ -302,40 +302,131 @@ struct Composite {
     Output out;
     vector<unique_ptr<Render>> renders;
     vector<Sample> stage;
+    vector<Sample> clipGroup;
     vector<P> pixels, mask;
-    Convert normal;
+    Convert normal, toLinear, fromLinear;
+    array<Sample, 40> overlays{};
     Composite(const Doc& original, Output opt)
         : d(original), out(move(opt)), stage(d.w), pixels(d.w), mask(d.w) {
         bool needNormal = false;
         for (auto& l : d.layers) {
             renders.emplace_back();
-            if (!l.visible || !l.opacity)
+            if (!l.shown() || !l.opacity || l.adjustsExposure())
                 continue;
             if (l.img.obj)
                 renders.back() = make_unique<Render>(*l.img.obj, out);
             else
                 needNormal = true;
         }
-        if (needNormal)
+        if (needNormal || d.hasStyles())
             normal.init(srgb(), out.space, out.intent, out.bpc);
+        for (size_t i = 0; i < d.layers.size(); ++i)
+            if (a(d.layers[i].overlay)) {
+                overlays[i] = unpack(d.layers[i].overlay);
+                normal.apply(&overlays[i], 1);
+            }
+        if (d.needsStackComposite())
+            clipGroup.resize(d.w);
+        if (d.hasExposure()) {
+            toLinear.init(out.space, linearRGB(), out.intent, out.bpc);
+            fromLinear.init(linearRGB(), out.space, out.intent, out.bpc);
+        }
+    }
+    void readLayer(size_t k, int y) {
+        const auto& layer = d.layers[k];
+        if (renders[k])
+            renders[k]->row(y, stage.data(), d.w);
+        else {
+            layer.img.row(y, pixels.data());
+            for (int i = 0; i < d.w; i++)
+                stage[i] = unpack(pixels[i]);
+            normal.apply(stage.data(), d.w);
+        }
+        if (a(layer.overlay)) {
+            float amount = a(layer.overlay) / 255.f;
+            for (auto& pixel : stage)
+                for (int c = 0; c < (out.space->cmyk ? 4 : 3); ++c)
+                    pixel.c[c] += (overlays[k].c[c] - pixel.c[c]) * amount;
+        }
+        if (layer.mask.w)
+            layer.mask.row(y, mask.data());
+    }
+    void exposeRow(const Layer& layer, int y, Sample* result) {
+        if (!layer.exposure)
+            return;
+        if (layer.mask.w)
+            layer.mask.row(y, mask.data());
+        copy_n(result, d.w, stage.data());
+        toLinear.apply(stage.data(), d.w);
+        float gain = exp2f(layer.exposure * .01f);
+        auto coverage = [&](int i) {
+            return layer.opacity * (layer.mask.w ? lum(mask[i]) : 255);
+        };
+        for (int i = 0; i < d.w; ++i) {
+            float factor = 1.f + (gain - 1.f) * (coverage(i) / 65025.f);
+            for (int channel = 0; channel < 3; ++channel)
+                stage[i].c[channel] *= factor;
+        }
+        fromLinear.apply(stage.data(), d.w);
+        for (int i = 0; i < d.w; ++i)
+            if (result[i].alpha > 0 && coverage(i))
+                result[i] = stage[i];
+    }
+    void stackRow(int y, Sample* result) {
+        fill(clipGroup.begin(), clipGroup.end(), Sample{});
+        int baseMode = 0;
+        bool inks = out.space->cmyk;
+        auto finishGroup = [&] {
+            for (int i = 0; i < d.w; ++i)
+                composite(result[i], clipGroup[i], 1.f, baseMode, inks);
+        };
+        for (size_t k = 0; k < d.layers.size(); ++k) {
+            const auto& layer = d.layers[k];
+            if (!layer.clipped) {
+                finishGroup();
+                fill(clipGroup.begin(), clipGroup.end(), Sample{});
+                baseMode = layer.mode;
+            }
+            if (!layer.shown() || !layer.opacity)
+                continue;
+            if (layer.adjustsExposure()) {
+                exposeRow(layer, y, result);
+                continue;
+            }
+            readLayer(k, y);
+            for (int i = 0; i < d.w; ++i) {
+                float amount = stage[i].alpha * (layer.opacity / 255.f);
+                if (layer.mask.w)
+                    amount *= lum(mask[i]) / 255.f;
+                auto& base = clipGroup[i];
+                if (!layer.clipped) {
+                    base = stage[i];
+                    base.alpha = amount;
+                } else if (amount > 0 && base.alpha > 0) {
+                    for (int channel = 0; channel < (inks ? 4 : 3); ++channel) {
+                        float& current = base.c[channel];
+                        float source = stage[i].c[channel];
+                        float blended = inks ? 1 - blendFloat(1 - current, 1 - source, layer.mode)
+                                             : blendFloat(current, source, layer.mode);
+                        current += amount * (blended - current);
+                    }
+                }
+            }
+        }
+        finishGroup();
     }
     void row(int y, Sample* result) {
         fill_n(result, d.w, Sample{});
+        if (!clipGroup.empty()) {
+            stackRow(y, result);
+            return;
+        }
         bool bottom = true;
         for (size_t k = 0; k < d.layers.size(); k++) {
             auto& l = d.layers[k];
-            if (!l.visible || !l.opacity)
+            if (!l.shown() || !l.opacity)
                 continue;
-            if (renders[k])
-                renders[k]->row(y, stage.data(), d.w);
-            else {
-                l.img.row(y, pixels.data());
-                for (int i = 0; i < d.w; i++)
-                    stage[i] = unpack(pixels[i]);
-                normal.apply(stage.data(), d.w);
-            }
-            if (l.mask.w)
-                l.mask.row(y, mask.data());
+            readLayer(k, y);
             for (int i = 0; i < d.w; i++) {
                 float op = l.opacity / 255.f;
                 if (l.mask.w)

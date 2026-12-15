@@ -9,6 +9,7 @@
 #include <objbase.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <psapi.h>
 #include <wincodec.h>
 #include <gdiplus.h>
@@ -272,6 +273,9 @@ struct TypeSpec {
     int x, y, size;
     bool bold;
     P ink;
+    int paragraphWidth = 0;
+    int paragraphAlign = 0;
+    int tracking = 0, leading = 0;
 };
 shared_ptr<const TypeSpec> translatedType(const shared_ptr<const TypeSpec>& old, int dx, int dy) {
     if (!old)
@@ -381,9 +385,20 @@ struct Layer {
     Str name;
     Grid img, mask;
     bool visible = true, locked = false;
+    bool clipped = false;
+    Str group;
+    bool groupHidden = false;
+    P overlay = 0;
+    bool shown() const { return visible && !groupHidden; }
+    P styled(P pixel) const {
+        return a(overlay) ? alpha(mix(pixel, overlay, a(overlay)), a(pixel)) : pixel;
+    }
+    static constexpr int noExposure = 1201;
+    int exposure = noExposure;
     int opacity = 255, mode = 0;
     Layer() = default;
     Layer(Str n, int w, int h, P p = 0) : name(move(n)), img(w, h, p) {}
+    bool adjustsExposure() const { return exposure != noExposure; }
     // Match PSD export: combine mask and opacity once, then apply source alpha.
     int coverage(int x, int y) const { return mask.w ? mul(opacity, lum(mask.get(x, y))) : opacity; }
     P composite(P under, int x, int y) const { return over(under, img.get(x, y), coverage(x, y), mode); }
@@ -392,12 +407,54 @@ struct Layer {
         return mask.w ? alpha(p, mul(a(p), lum(mask.get(x, y)))) : p;
     }
 };
+float linearSRGBValue(float value) {
+    return value <= .04045f ? value / 12.92f : powf((value + .055f) / 1.055f, 2.4f);
+}
+float encodedSRGBValue(float value) {
+    return value <= .0031308f ? value * 12.92f : 1.055f * powf(value, 1.f / 2.4f) - .055f;
+}
+P applyExposure(P pixel, int coverage, float gain) {
+    if (!coverage || !a(pixel) || gain == 1.f)
+        return pixel;
+    static const auto linear = [] {
+        array<float, 256> lookup{};
+        for (int i = 0; i < int(lookup.size()); ++i)
+            lookup[i] = linearSRGBValue(i / 255.f);
+        return lookup;
+    }();
+    static const auto midpoints = [] {
+        array<float, 255> lookup{};
+        for (int i = 0; i < int(lookup.size()); ++i)
+            lookup[i] = linearSRGBValue((i + .5f) / 255.f);
+        return lookup;
+    }();
+    const float factor = 1.f + (gain - 1.f) * (coverage / 255.f);
+    auto adjust = [&](int channel) {
+        return int(upper_bound(midpoints.begin(), midpoints.end(), linear[channel] * factor) - midpoints.begin());
+    };
+    return rgb(adjust(r(pixel)), adjust(g(pixel)), adjust(b(pixel)), a(pixel));
+}
+// Clipped layers change the base group's colors without increasing its alpha.
+void applyClippedPixel(P& base, P source, int opacity, int mode) {
+    int amount = mul(a(source), opacity);
+    if (!a(base) || !amount)
+        return;
+    auto blend = [&](int d, int s) { return lerp8(d, blendChannel(d, s, mode), amount); };
+    base = rgb(blend(r(base), r(source)), blend(g(base), g(source)), blend(b(base), b(source)), a(base));
+}
+struct PenNode {
+    int x = 0, y = 0, dx = 0, dy = 0;
+};
 struct Doc {
+    vector<PenNode> path;
     shared_ptr<const studio::Output> output;
     int w = 0, h = 0, cur = 0;
     vector<Layer> layers;
     Selection sel;
     bool masking = false;
+    uint64_t layerSelection = 0;
+    vector<int> verticalGuides, horizontalGuides;
+    bool snapGuides = false;
     uint64_t id = 0;
     Box area() const { return {0, 0, w, h}; }
     Layer& layer() { return layers.at(cur); }
@@ -405,17 +462,89 @@ struct Doc {
     void select(int i) {
         cur = clamp(i, 0, int(layers.size()) - 1);
         masking = false;
+        layerSelection = 0;
+    }
+    bool selected(int i) const { return i == cur || (layerSelection & (1ull << i)); }
+    void toggleLayer(int i) {
+        if (i != cur)
+            layerSelection ^= 1ull << i;
+        else {
+            layerSelection &= ~(1ull << cur);
+            for (int k = 0; k < int(layers.size()); ++k)
+                if (layerSelection & (1ull << k)) {
+                    cur = k;
+                    break;
+                }
+        }
+        masking = false;
+    }
+    void extendLayers(int i) {
+        layerSelection = 0;
+        for (int k = min(cur, i); k <= max(cur, i); ++k)
+            layerSelection |= 1ull << k;
+        masking = false;
     }
     void add(Layer t) {
         check(layers.size() < 40, L"最多支持 40 个图层。");
         layers.insert(layers.begin() + cur + 1, move(t));
         select(cur + 1);
     }
-    void editable() {
+    void editable(bool allowExposure = false) {
         check(!layer().locked, L"当前图层已锁定，请先解锁。");
-        check(layer().visible, L"当前图层已隐藏，请先显示图层。");
+        check(layer().shown(), L"当前图层已隐藏，请先显示图层。");
+        check(allowExposure || !layer().adjustsExposure() || masking,
+              L"曝光调整层没有像素内容。可以编辑曝光参数或选中蒙版操作。");
+    }
+    bool hasClipping() const {
+        return any_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.clipped; });
+    }
+    bool hasExposure() const {
+        return any_of(layers.begin(), layers.end(), [](const Layer& layer) { return layer.adjustsExposure(); });
+    }
+    bool hasStyles() const {
+        return any_of(layers.begin(), layers.end(), [](const Layer& l) { return a(l.overlay); });
+    }
+    bool hasGroups() const {
+        return any_of(layers.begin(), layers.end(), [](const Layer& l) { return !l.group.empty(); });
+    }
+    bool needsStackComposite() const {
+        return any_of(layers.begin(), layers.end(), [](const Layer& l) {
+            return l.clipped || l.adjustsExposure() || l.groupHidden || a(l.overlay);
+        });
+    }
+    template <class Read> P stackPixel(Read read, const float* gains) const {
+        P result = 0, group = 0;
+        int baseMode = 0;
+        for (size_t index = 0; index < layers.size(); ++index) {
+            const auto& layer = layers[index];
+            if (!layer.clipped) {
+                result = over(result, group, 255, baseMode);
+                group = 0;
+                baseMode = layer.mode;
+            }
+            if (!layer.shown() || !layer.opacity || (layer.clipped && !a(group)))
+                continue;
+            auto [pixel, coverage] = read(layer);
+            pixel = layer.styled(pixel);
+            if (layer.adjustsExposure())
+                result = applyExposure(result, coverage, gains[index]);
+            else if (layer.clipped)
+                applyClippedPixel(group, pixel, coverage, layer.mode);
+            else
+                group = over(0, pixel, coverage);
+        }
+        return over(result, group, 255, baseMode);
     }
     P pix(int x, int y) const {
+        if (needsStackComposite()) {
+            array<float, 40> gains{};
+            for (size_t i = 0; i < layers.size(); ++i)
+                if (layers[i].adjustsExposure())
+                    gains[i] = exp2f(layers[i].exposure * .01f);
+            return stackPixel([&](const Layer& layer) {
+                return pair<P, int>{layer.img.get(x, y), layer.coverage(x, y)};
+            }, gains.data());
+        }
         P p = 0;
         for (auto& l : layers)
             if (l.visible)
@@ -439,9 +568,70 @@ void invalidate(Box area) {
         for (int x = z.x / T; x <= (z.right() - 1) / T; x++)
             valid[y * flat.nx + x] = 0;
 }
+void renderStackTile(int i, P* dst) {
+    array<P, N> group{};
+    int baseMode = 0;
+    int left = i % flat.nx * T, top = i / flat.nx * T;
+    auto finishGroup = [&] {
+        for (int k = 0; k < N; ++k)
+            dst[k] = over(dst[k], group[k], 255, baseMode);
+    };
+    for (auto& layer : doc.layers) {
+        if (!layer.clipped) {
+            finishGroup();
+            group.fill(0);
+            baseMode = layer.mode;
+        }
+        if (!layer.shown() || !layer.opacity)
+            continue;
+        if (layer.adjustsExposure()) {
+            if (!layer.exposure)
+                continue;
+            auto mask = layer.mask.w ? layer.mask.read(i) : nullptr;
+            bool maskPreview = previewActive && !previewBefore && doc.masking && &layer == &doc.layer();
+            const float gain = exp2f(layer.exposure * .01f);
+            for (int k = 0; k < N; ++k) {
+                int value = mask ? lum(mask[k]) : layer.mask.w ? lum(layer.mask.base) : 255;
+                if (maskPreview && doc.sel.has(left + k % T, top + k / T))
+                    value = lum(previewPixel(gray(value)));
+                dst[k] = applyExposure(dst[k], mul(value, layer.opacity), gain);
+            }
+            continue;
+        }
+        const auto image = layer.img.read(i);
+        if (!image && !a(layer.img.base))
+            continue;
+        const auto mask = layer.mask.w ? layer.mask.read(i) : nullptr;
+        const bool preview = previewActive && !previewBefore && &layer == &doc.layer();
+        for (int k = 0; k < N; ++k) {
+            P pixel = image ? image[k] : layer.img.base;
+            if (!a(pixel))
+                continue;
+            int maskValue = mask ? lum(mask[k]) : layer.mask.w ? lum(layer.mask.base) : 255;
+            if (preview && doc.sel.has(left + k % T, top + k / T)) {
+                if (doc.masking)
+                    maskValue = lum(previewPixel(gray(maskValue)));
+                else
+                    pixel = previewPixel(pixel);
+            }
+            pixel = layer.styled(pixel);
+            int coverage = mul(layer.opacity, maskValue);
+            if (layer.clipped)
+                applyClippedPixel(group[k], pixel, coverage, layer.mode);
+            else
+                group[k] = over(0, pixel, coverage);
+        }
+    }
+    finishGroup();
+}
 void renderTile(int i) {
     P* dst = flat.write(i);
     fill_n(dst, N, 0);
+    if (doc.needsStackComposite()) {
+        renderStackTile(i, dst);
+        valid[i] = 1;
+        return;
+    }
     for (auto& l : doc.layers)
         if (l.visible && l.opacity) {
             auto s = l.img.read(i);
@@ -548,6 +738,8 @@ void reuseComposite(const Doc& prev) {
         auto& l = doc.layers[j];
         auto& old = prev.layers[j];
         if (l.visible != old.visible || l.opacity != old.opacity || l.mode != old.mode ||
+            l.overlay != old.overlay || l.groupHidden != old.groupHidden ||
+            l.clipped != old.clipped || l.exposure != old.exposure ||
             l.img.base != old.img.base || l.mask.w != old.mask.w || l.mask.base != old.mask.base) {
             fill(valid.begin(), valid.end(), 0);
             return;

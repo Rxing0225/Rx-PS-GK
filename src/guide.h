@@ -4,6 +4,7 @@
 // Exercise the same commands as the walkthrough. Capture only the editor's client area.
 int captureGuide() {
     try {
+        useLiveModifiers = false;
         auto capture = [](const wchar_t* name) {
             feedbackTime = 0;
             hover = 0;
@@ -47,7 +48,25 @@ int captureGuide() {
         check(layers.layers.size() == 8 && layers.pix(60, 100) == preview, L"PSD");
         auto image = readBitmap(L"evening.png");
         check(image.pix(60, 100) == preview, L"PNG");
+        command(WORK);
+        command(SKIN);
+        doc.select(7);
+        doc.extendLayers(6);
+        assignGroup(L"飞鸟与远山");
+        doc.select(7);
+        doc.verticalGuides = {480,960};
+        doc.horizontalGuides = {320,640};
+        doc.path = {{677,435,0,-70},{790,322,70,0},{903,435,0,70},{790,548,-70,0}};
+        setTool(PEN_TOOL);
+        capture(L"design.png");
         return 0;
+    } catch (const Error& e) {
+        FILE* report = nullptr;
+        if (_wfopen_s(&report, L"guide-error.txt", L"w, ccs=UTF-8") == 0) {
+            fwprintf(report, L"%ls\n", e.msg.c_str());
+            fclose(report);
+        }
+        return 1;
     } catch (...) {
         return 1;
     }

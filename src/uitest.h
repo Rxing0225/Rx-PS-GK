@@ -42,6 +42,7 @@ int guiTest() {
         fflush(out);
     };
     try {
+        useLiveModifiers = false;
         fprintf(out, "Native avatar: %d\n", GetClassLongPtrW(win, GCLP_HICON) != 0);
         log("Window");
         screenShot(L"interface.png");
@@ -181,6 +182,9 @@ int guiTest() {
         setTool(MOVE);
         auto orig = xf.bounds();
         auto node = xf.nodes()[2];
+        pointer(node.x, node.y);
+        check(view.inside(mx, my) && xf.hoverNode() == 3 && testHit(mx, my) == 0,
+              L"Corner is not an accessible canvas target");
         SendMessageW(win, WM_LBUTTONDOWN, 1, MAKELPARAM(node.x, node.y));
         check(xf.handle == 3, L"Corner missing");
         SendMessageW(win, WM_LBUTTONUP, 0, MAKELPARAM(node.x + S(85), node.y + S(24)));
@@ -217,6 +221,14 @@ int guiTest() {
         pathDialog(0);
         KillTimer(win, 513);
         log("Windows open dialog");
+        auto testFace = typeface;
+        int testSize = fontSize;
+        bool testBold = bold;
+        SetTimer(win, 516, 450, stopDialog);
+        check(!chooseTextFont(testFace, testSize, testBold) && testFace == typeface &&
+                  testSize == fontSize && testBold == bold, L"Native font dialog cancel");
+        KillTimer(win, 516);
+        log("Windows font preview dialog and cancel");
         SetTimer(win, 514, 900, stopDialog);
         pathDialog(2);
         KillTimer(win, 514);

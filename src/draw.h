@@ -119,8 +119,37 @@ enum UiCommand {
     SEPARATE,
     PROOFRASTER,
     POPADJUST,
-    NATIVEFILL
+    NATIVEFILL,
+    TAB_CLOSE,
+    TAB_NEXT,
+    TAB_PREV,
+    RECENT_FILES,
+    RECOVERY_LIST,
+    RECOVERY_TOGGLE,
+    TAB_COPY_LAYER,
+    PSD_REPORT,
+    BATCH_EXPORT,
+    COMMAND_SEARCH,
+    FEATHER_MASK,
+    COLOR_RANGE,
+    EDIT_GUIDES,
+    SNAP_GUIDES,
+    ALIGN_LAYERS,
+    SAVE_TEMPLATE,
+    REFINE_SELECTION,
+    PARAGRAPH_SETTINGS,
+    TOGGLE_CLIPPING,
+    ADD_EXPOSURE,
+    EDIT_EXPOSURE,
+    BATCH_FOLDER, MAKE_GROUP, SELECT_GROUP, SHOW_GROUP, BREAK_GROUP, COLOR_OVERLAY,
+    PATH_SELECT, PATH_CLEAR, PERSPECTIVE, PSD_STRUCTURE,
+    TAB_HIT = 1040,
+    TAB_X = 1050
 };
+
+Str tabTitle(int index);
+bool tabDirty(int index);
+extern int tabCount, activeTab;
 Box modeAnchor;
 int movingLayer = -1, overLayer = -1, startRowY = 0;
 bool movingRow = false;
@@ -160,7 +189,7 @@ void layout() {
     W = rnd(pw / dpi);
     H = rnd(ph / dpi);
     side = hideUI ? W : W - (W < 1130 ? 264 : W < 1280 ? 290 : 312);
-    int left = hideUI ? 0 : 100, top = 102;
+    int left = hideUI ? 0 : 100, top = tabCount > 1 ? 134 : 102;
     view = {left, top, side - left, H - top - 36};
 }
 Box dev(Box z) {
@@ -391,6 +420,20 @@ void icon(int id, int cx, int cy, P col = TXT, double size = 20) {
         path({{-10, 3}, {2, -9}, {10, -1}, {0, 9}, {-4, 9}, {-10, 3}});
         l(-5, -2, 3, 6);
         l(0, 9, 10, 9);
+        break;
+    case HEAL:
+        gfx.RotateTransform(-45.f);
+        box(-10, -5, 20, 10);
+        l(-4, -5, -4, 5);
+        l(4, -5, 4, 5);
+        l(-2, 0, 2, 0);
+        l(0, -2, 0, 2);
+        break;
+    case PEN_TOOL:
+        path({{-9, 10}, {-6,-2}, {3,-8}, {9,-2}, {3,7}, {-9,10}});
+        circle(0,1,2);
+        l(-9,10,-2,3);
+        l(4,-10,11,-3);
         break;
     case STAMP:
         circle(0, -6, 4);
@@ -688,7 +731,7 @@ struct TransformFrame {
                 point(0, -h),  point(0, -h - S(20) / zoom / (drag == TOOL + MOVE ? scale : 1.))};
     }
     int hoverNode() {
-        if (tool != MOVE || doc.masking || !doc.layer().visible || doc.layer().locked || previewActive ||
+        if (tool != MOVE || doc.masking || !doc.layer().shown() || doc.layer().locked || previewActive ||
             holdingSpace)
             return 0;
         auto p = nodes();
@@ -701,6 +744,23 @@ struct TransformFrame {
         if (!handle) {
             dx = bx - ax;
             dy = by - ay;
+            if (doc.snapGuides && (!doc.verticalGuides.empty() || !doc.horizontalGuides.empty())) {
+                auto z = bounds();
+                auto snapAxis = [](double value, array<int, 3> edges, const vector<int>& guides) {
+                    double nearest = 7. / max(.005, zoom), delta = 0;
+                    for (int edge : edges)
+                        for (int guide : guides) {
+                            double correction = guide - (edge + value);
+                            if (abs(correction) < nearest) {
+                                nearest = abs(correction);
+                                delta = correction;
+                            }
+                        }
+                    return value + delta;
+                };
+                dx = snapAxis(dx, {z.x, z.x + z.w / 2, z.right()}, doc.verticalGuides);
+                dy = snapAxis(dy, {z.y, z.y + z.h / 2, z.bottom()}, doc.horizontalGuides);
+            }
             return;
         }
         auto z = bounds(), area = doc.sel.box(doc.area());
@@ -719,7 +779,7 @@ struct TransformFrame {
         dy = j - scale * (si * k + co * j);
     }
     void draw() {
-        if (tool != MOVE || doc.masking || doc.layer().locked || !doc.layer().visible || previewActive)
+        if (tool != MOVE || doc.masking || doc.layer().locked || !doc.layer().shown() || previewActive)
             return;
         auto v = dev(view);
         if (v.bottom() <= topY || v.y >= bottomY)
@@ -745,6 +805,7 @@ struct TransformFrame {
         DeleteObject(pen);
     }
 } xf;
+#include "path_ops.h"
 // Estimate the distinct occupied source blocks in a typical visible scanline.
 int moveStripWidth(Box z) {
     if (z.w <= T || drag != TOOL + MOVE)
@@ -783,7 +844,13 @@ void drawCanvas() {
     double cx = az.x + az.w * .5, cy = az.y + az.h * .5;
     GdiFlush();
     int step = moveStripWidth(z);
-    const bool normalStack = moving && !doc.sel.active() && !doc.masking &&
+    const bool complexStack = moving && doc.needsStackComposite();
+    array<float, 40> exposureGains{};
+    if (complexStack)
+        for (size_t i = 0; i < doc.layers.size(); ++i)
+            if (doc.layers[i].adjustsExposure())
+                exposureGains[i] = exp2f(doc.layers[i].exposure * .01f);
+    const bool normalStack = moving && !complexStack && !doc.sel.active() && !doc.masking &&
                              all_of(doc.layers.begin(), doc.layers.end(), [](const Layer& l) {
                                  return !l.visible || (!l.mask.w && l.opacity == 255 && l.mode == 0);
                              });
@@ -800,6 +867,24 @@ void drawCanvas() {
                     double ux = (i + .5 - cx - xf.dx) / xf.scale, uy = (j + .5 - cy - xf.dy) / xf.scale;
                     int tx = int(floor(cx + ux * xf.co + uy * xf.si)),
                         ty = int(floor(cy + uy * xf.co - ux * xf.si));
+                    if (complexStack) {
+                        p = doc.stackPixel([&](const Layer& layer) -> pair<P, int> {
+                            if (&layer != &doc.layer())
+                                return {layer.img.get(i, j), layer.coverage(i, j)};
+                            if (doc.masking) {
+                                int value = doc.sel.has(tx, ty) && doc.area().inside(tx, ty)
+                                                ? lum(layer.mask.get(tx, ty))
+                                                : doc.sel.has(i, j) ? 255 : lum(layer.mask.get(i, j));
+                                return {layer.img.get(i, j), mul(layer.opacity, value)};
+                            }
+                            if (!doc.sel.active())
+                                return {layer.img.get(tx, ty), layer.coverage(tx, ty)};
+                            P pixel = doc.sel.has(i, j) ? 0 : layer.img.get(i, j);
+                            if (doc.sel.has(tx, ty))
+                                pixel = over(pixel, layer.img.get(tx, ty));
+                            return {pixel, layer.coverage(i, j)};
+                        }, exposureGains.data());
+                    } else {
                     // An opaque normal pixel completely hides everything below it.
                     // If we encounter translucency, retain bottom-up integer rounding.
                     int last = int(doc.layers.size()) - 1;
@@ -838,6 +923,7 @@ void drawCanvas() {
                                 q = over(q, l.img.get(tx, ty));
                             p = over(p, q, l.coverage(i, j), l.mode);
                         }
+                    }
                     }
                 } else if (zoom < 1.8 && abs(zoom - 1.) > .001) {
                     double xx = (x - ox + .5) / zoom - .5, yy = (y - oy + .5) / zoom - .5;
@@ -913,11 +999,12 @@ void drawCanvas() {
             t == RECTANGLE || t == ELLIPSE)
             outline(t, sx(ax), sy(ay), sx(bx), sy(by));
     }
+    drawContour();
     if (doc.sel.active() && !doc.sel.mask.w) {
         auto v = doc.sel.bounds;
         outline(RECTSEL, sx(v.x), sy(v.y), sx(v.right()) - 1, sy(v.bottom()) - 1);
     }
-    if ((tool == BRUSH || tool == ERASE || tool == STAMP) && !holdingSpace && view.inside(mx, my) &&
+    if ((tool == BRUSH || tool == ERASE || tool == STAMP || tool == HEAL) && !holdingSpace && view.inside(mx, my) &&
         !moving) {
         int rad = max(2, rnd(brush * zoom / 2));
         SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -927,6 +1014,10 @@ void drawCanvas() {
             rad--;
         }
     }
+    for (int x : doc.verticalGuides)
+        rawRect(clamp(sx(x), bounds.x, bounds.right() - 1), z.y, 1, z.h, rgb(83, 215, 248));
+    for (int y : doc.horizontalGuides)
+        rawRect(z.x, clamp(sy(y), bounds.y, bounds.bottom() - 1), z.w, 1, rgb(83, 215, 248));
     RestoreDC(dc, dsave);
 }
 void btn(int id, Box z, int ic, Str help, bool active = false, int sz = 19) {
@@ -1010,10 +1101,11 @@ int visibleRows = 0;
 enum { CURVEPOINT = 840, PARAM = 810, PARAMNUM = 814, APPLY = 820, CANCELFX, COMPARE, RESETFX };
 void adjustmentPanel() {
     int x = side + 18, w = W - side - 48;
-    label({x, 128, w, 35}, effectNames[adjustment], TXT, 0, logoFont);
-    label({x, 165, w, 25}, Str(doc.masking ? L"蒙版    /    " : L"图层    /    ") + doc.layer().name,
+    int tabOffset = view.y - 102;
+    label({x, 128 + tabOffset, w, 35}, effectNames[adjustment], TXT, 0, logoFont);
+    label({x, 165 + tabOffset, w, 25}, Str(doc.masking ? L"蒙版    /    " : L"图层    /    ") + doc.layer().name,
           MUTED, 0, smallFont);
-    int y = 202;
+    int y = 202 + tabOffset;
     if (adjustment == CURVES && H >= 660) {
         int n = min({168, w - 10, H - 572});
         rr({x, y, w, n}, BACK);
