@@ -100,6 +100,7 @@ void testPSDZip() {
         check(rejected, L"Malformed ZIP must be rejected");
     }
 }
+#include "interaction_test.h"
 int commercialTest() {
     try {
         if (recoveryWorker) {
@@ -287,7 +288,7 @@ int commercialTest() {
         bx = 4;
         zoom = 2;
         xf.reset();
-        xf.calculate(false);
+        xf.calculate(false, dragOrigin);
         check(xf.dx == 5 || xf.dx == 6, L"Guide snapping");
         report("Canvas alignment, alignment undo and guide snapping");
         newTab(testScene(0, 460, 360), L"段落实测");
@@ -664,6 +665,7 @@ int commercialTest() {
                "cancellation, editor state");
         report("Independent PSD fixtures: ZIP and predictor RGB/CMYK 8/16/32, layer decode and "
                "malformed streams");
+        interactionTests(report);
         memory();
         fprintf(out.f, "peakWS=%llu peakCommit=%llu\nPASS\n", peakWS, peakPriv);
         return 0;

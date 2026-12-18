@@ -141,7 +141,8 @@ void objectInfo() {
         msg += L"\n\n嵌入源   " + s.label + L"\n" + num(s.w) + L" × " + num(s.h) + L"   /   " +
                depth(s.bits) + L"   /   " + desc(obj->input()) + L"\n" + evText(obj->grade.ev);
         for (auto& op : obj->adjustments)
-            msg += L"   ·   " + Str(effectNames[op.op]);
+            msg += L"   ·   " + (op.op == PHOTO_LOOK ? Str(photoLooks[op.u].name) + L" " + num(op.v) + L"%"
+                                                     : Str(effectNames[op.op]));
         if (s.raw)
             msg += L"\n保留已去马赛克的线性 RGB。请单独留存相机底片。";
     } else
@@ -257,9 +258,11 @@ void saveMaster() {
     auto path = pathDialog(png ? 5 : 4);
     if (path.empty())
         return;
-    check(!protectedExport(path), L"请保留源文件与打开的工程，另选文件名。");
+    FileRevision revision;
+    if (!approveExport(path, revision, &out))
+        return;
     SetCursor(LoadCursor(nullptr, IDC_WAIT));
-    saveFile(path, 92, &out);
+    saveFile(path, 92, &out, &revision);
     notice(L"母版已导出    " + depth(out.bits) + L"  ·  " + out.space->name);
 }
 } // namespace studio

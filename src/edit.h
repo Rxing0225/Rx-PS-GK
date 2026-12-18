@@ -344,7 +344,7 @@ void loadAlpha(const Grid& im, bool mask = false) {
     }
     check(right >= left, L"该图层没有可选的内容，原选区已保留。");
     next.bounds = between(left, top, right, bottom);
-    doc.sel = move(next);
+    setSelection(move(next), L"载入非透明像素");
 }
 void stampVisible() {
     check(doc.layers.size() < 40, L"最多支持 40 个图层。");
@@ -392,27 +392,68 @@ void inverseSelection() {
     if (s.active()) {
         out.mask = Grid(doc.w, doc.h, 1);
         if (!s.mask.w && s.bounds.w == doc.w && s.bounds.h == doc.h) {
-            doc.sel = {};
+            setSelection({}, L"反选");
             return;
         }
+        int removed = 0;
         out.mask.each(s.bounds, [&](int x, int y, P& p) {
-            if (s.has(x, y))
+            if (s.has(x, y)) {
                 p = 0;
+                ++removed;
+            }
         });
+        if (removed == doc.w * doc.h)
+            out = {};
     }
-    doc.sel = move(out);
+    setSelection(move(out), L"反选");
 }
-void ellipseSelect(Box box) {
+enum SelectMode { REPLACE_SELECTION, EXTEND_SELECTION, SUBTRACT_SELECTION, INTERSECT_SELECTION };
+SelectMode selectionGesture = REPLACE_SELECTION;
+void notice(Str text);
+void finishSelection(Selection next, Str label, SelectMode mode) {
+    if (mode == REPLACE_SELECTION || !doc.sel.active())
+        return setSelection(move(next), move(label));
+    if (!next.active())
+        return;
+    auto v = doc.sel.bounds, w = next.bounds;
+    Box area = v;
+    if (mode == INTERSECT_SELECTION)
+        area = v.cut(w);
+    if (mode == EXTEND_SELECTION) {
+        area.x = min(v.x, w.x);
+        area.y = min(v.y, w.y);
+        area.w = max(v.right(), w.right()) - area.x;
+        area.h = max(v.bottom(), w.bottom()) - area.y;
+    }
+    int left = doc.w, right = -1, top = doc.h, bottom = -1;
+    Selection out{{}, Grid(doc.w, doc.h)};
+    out.mask.each(area, [&](int x, int y, P& p) {
+        bool a = doc.sel.has(x,y), b = next.has(x,y);
+        if (mode == EXTEND_SELECTION ? a || b : mode == SUBTRACT_SELECTION ? a && !b : a && b) {
+            p = 1;
+            left = min(left, x); top = min(top, y);
+            right = max(right, x); bottom = max(bottom, y);
+        }
+    });
+    if (right < 0) {
+        notice(L"结果为空，已保留原选区。Ctrl+D 可取消选择。");
+        return;
+    }
+    out.bounds = between(left, top, right, bottom);
+    setSelection(move(out), mode == EXTEND_SELECTION ? L"添加到选区" :
+                 mode == SUBTRACT_SELECTION ? L"从选区减去" : L"选区交集");
+}
+void ellipseSelect(Box box, SelectMode mode = REPLACE_SELECTION) {
     Selection out{box, Grid(doc.w, doc.h)};
     out.mask.each(box, [&](int x, int y, P& p) {
         double u = (x - box.x + .5) * 2 / box.w - 1, v = (y - box.y + .5) * 2 / box.h - 1;
         p = u * u + v * v <= 1;
     });
-    doc.sel = move(out);
+    finishSelection(move(out), L"椭圆选框", mode);
 }
-void lassoSelect(vector<POINT> pts) {
+void lassoSelect(vector<POINT> pts, bool path = false, SelectMode mode = REPLACE_SELECTION) {
     if (pts.size() < 3)
-        return;
+        return finishSelection({}, L"取消选择", mode);
     int l = doc.w, t = doc.h, rr = -1, bb = -1;
     for (auto p : pts) {
         l = min(l, int(p.x));
@@ -421,8 +462,10 @@ void lassoSelect(vector<POINT> pts) {
         bb = max(bb, int(p.y));
     }
     auto z = between(l, t, rr, bb).cut(doc.area());
-    if (z.empty())
+    if (z.empty()) {
+        check(!path, L"路径未围出画布内区域，原选区已保留。");
         return;
+    }
     Selection out{z, Grid(doc.w, doc.h)};
     pts.push_back(pts[0]);
     vector<int> hits;
@@ -438,9 +481,12 @@ void lassoSelect(vector<POINT> pts) {
             for (int x = max(0, hits[i - 1]); x < min(doc.w, hits[i]); x++)
                 out.mask.put(x, y, 1);
     }
-    doc.sel = move(out);
+    bool filled = any_of(out.mask.data.begin(), out.mask.data.end(), [](auto& b) { return bool(b); });
+    check(filled || !path, L"路径未围出画布内区域，原选区已保留。");
+    if (filled)
+        finishSelection(move(out), path ? L"路径转选区" : L"套索", mode);
 }
-void flood(int x, int y, bool wand) {
+void flood(int x, int y, bool wand, SelectMode mode = REPLACE_SELECTION) {
     if (!wand) {
         doc.editable();
         if (!doc.sel.has(x, y))
@@ -487,7 +533,7 @@ void flood(int x, int y, bool wand) {
     }
     auto z = between(l, t, rr, bb);
     if (wand)
-        doc.sel = {z, move(seen)};
+        finishSelection({z, move(seen)}, L"魔棒", mode);
     else {
         beginEdit(L"油漆桶");
         im.each(z, [&](int xx, int yy, P& p) {
@@ -584,7 +630,8 @@ void shape(int x, int y, int xx, int yy) {
 const wchar_t* effectNames[] = {L"亮度 / 对比度", L"色相 / 饱和度", L"色阶",     L"黑白",
                                 L"反相",          L"复古色调",      L"阈值",     L"模糊",
                                 L"锐化",          L"查找边缘",      L"浮雕",     L"马赛克",
-                                L"添加杂色",      L"色调分离",      L"色彩平衡", L"曲线 · 三点调节"};
+                                L"添加杂色",      L"色调分离",      L"色彩平衡", L"曲线 · 三点调节",
+                                L"照片预设"};
 struct Param {
     Str name;
     int lo, hi, value;
@@ -627,6 +674,8 @@ void rebuildLut() {
     }
 }
 P previewPixel(P p) {
+    if (adjustment == PHOTO_LOOK)
+        return studio::lookPixel(p, params[0].value, params[1].value);
     if (adjustment == HSL) {
         double h = 0, s, v;
         toHSV(p, h, s, v);
@@ -638,11 +687,93 @@ P previewPixel(P p) {
         return alpha(gray(lut[0][lum(p)]), a(p));
     return alpha(ink(rgb(lut[0][r(p)], lut[1][g(p)], lut[2][b(p)])), a(p));
 }
+constexpr int thumbW = 120, thumbH = 80;
+array<P, thumbW * thumbH> lookSource{};
+array<array<P, thumbW * thumbH>, 4> lookThumbs{};
+void updateLookThumbs(int index) {
+    const auto& group = studio::lookGroups[studio::lookPosition(index) / 4];
+    for (int k = 0; k < 4; ++k)
+        for (size_t p = 0; p < lookSource.size(); ++p)
+            lookThumbs[k][p] = studio::lookPixel(lookSource[p], group.ids[k], 100);
+}
+// The original composite and the four subpixel samples per output pixel stay
+// invariant as the user changes presets. Keep the working set bounded.
+void cancelLookWork();
+struct ViewSamples {
+    struct QuadPixel { P source[4]; };
+    vector<QuadPixel> pixels;
+    vector<P> reduced;
+    int lastLook = -1, lastAmount = -1, lastChecker = -1;
+    double scale = 0;
+    int x = 0, y = 0;
+    Box frame{};
+    bool ready = false;
+    int stripX = 0, rowY = 0;
+    void clear() {
+        cancelLookWork();
+        stripX = rowY = 0;
+        vector<QuadPixel>().swap(pixels);
+        vector<P>().swap(reduced);
+        lastLook = -1;
+        ready = false;
+    }
+    void prepare(Box area, double zoom, int left, int top) {
+        if (scale == zoom && x == left && y == top && frame.x == area.x && frame.y == area.y &&
+            frame.w == area.w && frame.h == area.h && !pixels.empty())
+            return;
+        clear();
+        scale = zoom; x = left; y = top; frame = area;
+        size_t n = size_t(area.w) * area.h;
+        memory();
+        if (n && n <= 1600000 && priv + n * (sizeof(QuadPixel) + sizeof(P)) < 73000000)
+            try {
+                pixels.resize(n);
+                reduced.resize(n);
+            } catch (const bad_alloc&) { clear(); }
+    }
+} lookSamples;
+void lookScope(bool whole) {
+    if (!whole) {
+        doc.editable();
+        check(!doc.masking, L"请选择图层的图像缩略图，或用全图副本。");
+        check(!doc.target().obj || !doc.sel.active(), L"智能对象局部调色请用全图副本或蒙版。");
+    }
+    bool post = whole || (doc.layers.size() == 1 && !doc.needsStackComposite() &&
+                           !doc.layer().mask.w && !doc.layer().mode && doc.layer().opacity == 255);
+    bool wasLayer = previewActive && !gradeComposite;
+    auto z = doc.sel.box(doc.area());
+    // Fill the preview frame with an undistorted center crop.
+    int width = max(1, min(z.w, z.h * thumbW / thumbH));
+    int height = max(1, min(z.h, z.w * thumbH / thumbW));
+    z = {z.x + (z.w - width) / 2, z.y + (z.h - height) / 2, width, height};
+    for (int y = 0; y < thumbH; ++y)
+        for (int x = 0; x < thumbW; ++x) {
+            int u = z.x + (2 * x + 1) * z.w / (2 * thumbW);
+            int v = z.y + (2 * y + 1) * z.h / (2 * thumbH);
+            lookSource[y * thumbW + x] = !whole ? doc.target().get(u, v)
+                : !wasLayer && valid[flat.idx(u, v)] ? flat.get(u, v) : doc.pix(u, v);
+        }
+    updateLookThumbs(params[0].value);
+    lookSamples.clear();
+    gradeComposite = post;
+    previewWhole = whole;
+    previewBefore = false;
+    if (wasLayer || !post)
+        invalidate(doc.area());
+}
 void startPreview(int id) {
-    doc.editable();
-    check(!doc.target().obj || !doc.sel.active(), L"请先取消选区。局部显影可使用智能副本和蒙版。");
+    if (id != PHOTO_LOOK) {
+        doc.editable();
+        check(!doc.target().obj || !doc.sel.active(), L"请先取消选区。局部显影可使用智能副本和蒙版。");
+    }
     adjustment = id;
     switch (id) {
+    case PHOTO_LOOK:
+        params = {{L"预设", 0, studio::lookCount - 1, 10}, {L"强度", 0, 100, 100}};
+        lookScope(doc.masking || !doc.layer().shown() || doc.layer().locked || doc.layer().adjustsExposure() ||
+                  (doc.target().obj && doc.sel.active()) ||
+                  (doc.layers.size() > 1 && !doc.target().obj && doc.layers.size() < 40));
+        break;
     case LIGHT:
         params = {{L"亮度", -100, 100, 0}, {L"对比度", -100, 100, 0}};
         break;
@@ -672,21 +803,58 @@ void startPreview(int id) {
     previewActive = true;
     previewBefore = false;
     rebuildLut();
-    invalidate(doc.area());
+    if (!gradeComposite)
+        invalidate(doc.area());
 }
 void endPreview(bool apply, bool duplicate = false) {
+    bool photo = adjustment == PHOTO_LOOK;
+    if (photo && params[1].value == 0)
+        apply = false;
+    Str name = effectNames[adjustment];
+    if (photo)
+        name = Str(studio::photoLooks[params[0].value].name) + L" " + to_wstring(params[1].value) + L"%";
+    if (previewWhole && apply) {
+        check(doc.layers.size() < 40, L"全图副本需要一个空余图层位置。");
+        lookSamples.clear();
+        bake();
+        Layer result(name + L" · 全图", doc.w, doc.h);
+        result.img = flat;
+        result.img.each(doc.sel.box(doc.area()), [](int x, int y, P& p) {
+            if (doc.sel.has(x, y))
+                p = previewPixel(p);
+        });
+        beginEdit(name);
+        try {
+            doc.select(int(doc.layers.size()) - 1);
+            doc.add(move(result));
+            // Avoid double compositing transparent areas. Keep every original in the stack.
+            for (int i = 0; i < doc.cur; ++i)
+                doc.layers[i].visible = false;
+            commit();
+            previewActive = previewWhole = gradeComposite = false;
+        } catch (...) {
+            rollback();
+            throw;
+        }
+        return;
+    }
+    if (photo && apply && doc.target().type) {
+        check(doc.layers.size() < 40, L"保留可编辑文字需要一个空余图层位置。");
+        duplicate = true;
+    }
     if (apply && duplicate)
         check(doc.layers.size() < 40, L"图层已满。仍可按 Enter 应用到原图层。");
-    previewActive = false;
-    previewBefore = false;
-    invalidate(doc.area());
+    lookSamples.clear();
+    if (!gradeComposite)
+        invalidate(doc.area());
+    previewActive = previewWhole = gradeComposite = previewBefore = false;
     if (apply) {
-        beginEdit(effectNames[adjustment]);
+        beginEdit(name);
         if (duplicate) {
             // Replace the source in the visible stack to avoid blending translucent pixels twice.
             auto copy = doc.layer();
             bool mask = doc.masking;
-            copy.name = copy.name.substr(0, 90) + L" · " + effectNames[adjustment];
+            copy.name = copy.name.substr(0, 90) + L" · " + name;
             doc.layer().visible = false;
             doc.add(move(copy));
             doc.masking = mask;

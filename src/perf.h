@@ -135,6 +135,16 @@ int perfTest() {
         doc.layer().mask = Grid(doc.w, doc.h);
         doc.layer().mask.each(doc.area(), [](int x, int y, P& p) { p = gray((x + y) & 255); });
         moveCase("4Lmask");
+        auto audition = [&](const char* key) {
+            startPreview(PHOTO_LOOK);
+            setParam(0, 2);
+            for (int i = -1; i < 7; ++i)
+                measure(key, i, [&] { setParam(1, 30 + (i + 1) * 8); full(); }, visibleHash);
+            endPreview(false);
+        };
+        audition("looks4L");
+        dense(1, 3840, 2160);
+        audition("looks1L");
         dense(1, 1024, 768);
         doc.target().each(doc.area(), [](int x, int y, P& p) { p = alpha(p, (x * 31 + y * 13) % 256); });
         auto layerHash = [&]() {

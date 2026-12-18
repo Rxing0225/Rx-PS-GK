@@ -143,9 +143,31 @@ enum UiCommand {
     EDIT_EXPOSURE,
     BATCH_FOLDER, MAKE_GROUP, SELECT_GROUP, SHOW_GROUP, BREAK_GROUP, COLOR_OVERLAY,
     PATH_SELECT, PATH_CLEAR, PERSPECTIVE, PSD_STRUCTURE,
+    DOCK_DESIGN, DOCK_PHOTO, DOCK_COLOR, PREFLIGHT, NUM_TRANSFORM, EDGE_MASK,
+    REPEAT_LOOK, TOGGLE_FAVORITE, SAVED_LOOK, CUSTOM_KEYS,
+    TRANS_APPLY, TRANS_CANCEL, TRANS_RESET,
+    EDGE_LESS, EDGE_MORE, EDGE_ADD, EDGE_SUB, EDGE_BRUSH, EDGE_UNDO, EDGE_REDO,
+    EDGE_CHECKER, EDGE_BLACK, EDGE_WHITE, EDGE_GRAY, EDGE_OVERLAY,
     TAB_HIT = 1040,
     TAB_X = 1050
 };
+enum TypeAction { TYPE_APPLY = 1100, TYPE_CANCEL, TYPE_PICK, TYPE_POSITION, TYPE_ALPHA, TYPE_SPACING };
+struct LiveText {
+    HWND edit = nullptr;
+    TypeSpec spec{};
+    bool replace = false, picking = false;
+    P oldColor = 0;
+    PointMap map;
+    int anchor = -1;
+    struct Version { TypeSpec spec; DWORD lo, hi; };
+    list<Version> undo,redo;
+    TypeSpec last;
+    bool restoring = false, richHistory = false;
+} live;
+pair<int,int> textRange();
+LetterStyle selectedFont();
+P selectedInk();
+void drawTextCursor();
 
 Str tabTitle(int index);
 bool tabDirty(int index);
@@ -158,6 +180,9 @@ bool tipVisible = false;
 const wchar_t* menus[] = {L"文件", L"编辑", L"图像", L"图层", L"选择", L"滤镜", L"视图", L"帮助"};
 int W = 0, H = 0, pw = 0, ph = 0, side = 0, mx = -1, my = -1, px = 0, py = 0, hover = 0, scrollY = 0;
 int drag = 0, ax = 0, ay = 0, bx = 0, by = 0, screenX, screenY, offx, offy;
+bool selecting() {
+    return drag == TOOL + RECTSEL || drag == TOOL + OVALSEL || drag == TOOL + LASSO || drag == TOOL + CROP;
+}
 double zoom = 1;
 int ox = 0, oy = 0;
 bool grid = false, hideUI = false, historyTab = false, holdingSpace = false;
@@ -661,6 +686,121 @@ void icon(int id, int cx, int cy, P col = TXT, double size = 20) {
 P checker(int x, int y, int n) {
     return ((x / n + y / n) & 1) ? 0xffcacdd5 : 0xfff1f2f6;
 }
+// Read immutable samples only. Keep all tile access, GDI, and document state on
+// the window thread. Identical interpolation and alpha rounding as drawCanvas.
+struct LookPass {
+    ViewSamples& view;
+    int index, amount, square;
+    volatile LONG next = 0, stop = 0;
+    P* output = nullptr;
+    void collect(bool sliced = false) {
+        // Sample narrow strips so the layer tiles fit the shared pool.
+        if (view.ready || view.reduced.empty())
+            return;
+        auto area = view.frame;
+        int columns = max(1, CACHE / (2 * int(doc.layers.size()) + 1) - 2);
+        int strip = max(1, int(columns * T * view.scale));
+        bool stack = doc.needsStackComposite();
+        array<float,40> gains{};
+        if (stack)
+            for (size_t k = 0; k < doc.layers.size(); ++k)
+                if (doc.layers[k].adjustsExposure())
+                    gains[k] = exp2f(doc.layers[k].exposure * .01f);
+        double delta = view.scale < .5 ? .25 / view.scale : .5;
+        auto pairAt = [&](int p, int limit, int* out) {
+            double f = (p + .5) / view.scale - .5;
+            out[0] = clamp(int(floor(f + .5 - delta)), 0, limit - 1);
+            out[1] = clamp(int(floor(f + .5 + delta)), 0, limit - 1);
+        };
+        LARGE_INTEGER start{}, now{}, hz{};
+        if (sliced) {
+            QueryPerformanceFrequency(&hz);
+            QueryPerformanceCounter(&start);
+        }
+        for (int left = view.stripX; left < area.w; left += strip)
+            for (int y = left == view.stripX ? view.rowY : 0; y < area.h; ++y) {
+                if (sliced && (y & 3) == 0 && QueryPerformanceCounter(&now) &&
+                    (now.QuadPart - start.QuadPart) * 100 >= hz.QuadPart) {
+                    view.stripX = left;
+                    view.rowY = y;
+                    return;
+                }
+                int v[2];
+                pairAt(y + area.y - view.y, doc.h, v);
+                for (int x = left; x < min(area.w, left + strip); ++x) {
+                    int u[2];
+                    pairAt(x + area.x - view.x, doc.w, u);
+                    auto& dst = view.pixels[y * area.w + x];
+                    for (int k = 0; k < 4; ++k) {
+                        int i = u[k & 1], j = v[k / 2];
+                        P p = 0;
+                        if (valid[flat.idx(i, j)])
+                            p = flat.get(i, j);
+                        else if (stack)
+                            p = doc.stackPixel([&](const Layer& layer) {
+                                return pair<P,int>{layer.img.get(i,j),layer.coverage(i,j)};
+                            },gains.data());
+                        else
+                            for (const auto& l : doc.layers)
+                                if (l.visible && l.opacity)
+                                    p = l.composite(p, i, j);
+                        dst.source[k] = p;
+                    }
+                }
+            }
+        view.ready = true;
+    }
+    void run() {
+        auto frame = view.frame;
+        for (;;) {
+            int start = InterlockedExchangeAdd(&next, 8);
+            if (start >= frame.h || InterlockedCompareExchange(&stop, 0, 0))
+                return;
+            for (int y = start; y < min(start + 8, frame.h); ++y)
+                for (int x = 0; x < frame.w; ++x) {
+                    auto i = y * frame.w + x;
+                    P values[4];
+                    for (int k = 0; k < 4; ++k) {
+                        P p = studio::lookPixel(view.pixels[i].source[k], index, amount);
+                        values[k] = a(p) == 255 ? p : over(checker(frame.x + x - view.x,
+                                                                  frame.y + y - view.y, square), p);
+                    }
+                    int kx = 128, ky = 128;
+                    if (view.scale >= .5) {
+                        double u = (x + frame.x - view.x + .5) / view.scale - .5;
+                        double v = (y + frame.y - view.y + .5) / view.scale - .5;
+                        kx = rnd(255 * (u - floor(u)));
+                        ky = rnd(255 * (v - floor(v)));
+                    }
+                    (output ? output : view.reduced.data())[i] =
+                        mix(mix(values[0],values[1],kx),mix(values[2],values[3],kx),ky);
+                }
+        }
+    }
+    static void CALLBACK work(PTP_CALLBACK_INSTANCE, void* owner, PTP_WORK) {
+        static_cast<LookPass*>(owner)->run();
+    }
+    void compute() {
+        if (!view.ready || view.reduced.empty() ||
+            (index == view.lastLook && amount == view.lastAmount && square == view.lastChecker))
+            return;
+        auto job = CreateThreadpoolWork(work, this, nullptr);
+        if (job)
+            for (int i = 0; i < 3; ++i)
+                SubmitThreadpoolWork(job);
+        run();
+        if (job) {
+            WaitForThreadpoolWorkCallbacks(job, FALSE);
+            CloseThreadpoolWork(job);
+        }
+        view.lastLook = index;
+        view.lastAmount = amount;
+        view.lastChecker = square;
+    }
+};
+#include "progressive.h"
+#include "selection_workflow.h"
+#include "edge_preview.h"
 void frame(int x, int y, int w, int h, P col) {
     rawRect(x, y, w, 1, col);
     rawRect(x, y + h - 1, w, 1, col);
@@ -669,6 +809,8 @@ void frame(int x, int y, int w, int h, P col) {
 }
 Box updateArea;
 struct TransformFrame {
+    bool active = false;
+    int previousTool = MOVE;
     int handle = 0;
     uint64_t revision = 0;
     int layer = -1;
@@ -718,7 +860,7 @@ struct TransformFrame {
         auto z = bounds();
         double cx = z.x + z.w * .5, cy = z.y + z.h * .5;
         auto point = [&](double u, double v) {
-            if (drag != TOOL + MOVE)
+            if (!active && drag != TOOL + MOVE)
                 return POINT{sx(cx + u), sy(cy + v)};
             auto area = doc.sel.box(doc.area());
             double x0 = area.x + area.w * .5, y0 = area.y + area.h * .5;
@@ -728,10 +870,10 @@ struct TransformFrame {
         double w = z.w * .5, h = z.h * .5;
         return {point(-w, -h), point(w, -h),
                 point(w, h),   point(-w, h),
-                point(0, -h),  point(0, -h - S(20) / zoom / (drag == TOOL + MOVE ? scale : 1.))};
+                point(0, -h),  point(0, -h - S(20) / zoom / (active || drag == TOOL + MOVE ? scale : 1.))};
     }
     int hoverNode() {
-        if (tool != MOVE || doc.masking || !doc.layer().shown() || doc.layer().locked || previewActive ||
+        if (live.edit || tool != MOVE || doc.masking || !doc.layer().shown() || doc.layer().locked || previewActive ||
             holdingSpace)
             return 0;
         auto p = nodes();
@@ -740,11 +882,12 @@ struct TransformFrame {
                 return i + 1;
         return 0;
     }
-    void calculate(bool snap) {
+    void calculate(bool snap, const TransformFrame& start) {
         if (!handle) {
-            dx = bx - ax;
-            dy = by - ay;
-            if (doc.snapGuides && (!doc.verticalGuides.empty() || !doc.horizontalGuides.empty())) {
+            dx = bx - ax + (active ? start.dx : 0);
+            dy = by - ay + (active ? start.dy : 0);
+            if (scale == 1 && !angle && doc.snapGuides &&
+                (!doc.verticalGuides.empty() || !doc.horizontalGuides.empty())) {
                 auto z = bounds();
                 auto snapAxis = [](double value, array<int, 3> edges, const vector<int>& guides) {
                     double nearest = 7. / max(.005, zoom), delta = 0;
@@ -765,21 +908,25 @@ struct TransformFrame {
         }
         auto z = bounds(), area = doc.sel.box(doc.area());
         double cx = z.x + z.w * .5, cy = z.y + z.h * .5;
+        double k = cx - area.x - area.w * .5, j = cy - area.y - area.h * .5;
+        if (active) {
+            cx += start.dx + start.scale * (start.co*k - start.si*j) - k;
+            cy += start.dy + start.scale * (start.si*k + start.co*j) - j;
+        }
         double u = ax + .5 - cx, v = ay + .5 - cy, x = bx + .5 - cx, y = by + .5 - cy;
         if (handle == 6) {
-            angle = atan2(y, x) - atan2(v, u);
+            angle = (active ? start.angle : 0) + atan2(y, x) - atan2(v, u);
             if (snap)
                 angle = rnd(angle * 12 / PI) * PI / 12;
             co = cos(angle);
             si = sin(angle);
         } else
-            scale = clamp(hypot(x, y) / max(.5, hypot(u, v)), .01, 100.);
-        double k = cx - area.x - area.w * .5, j = cy - area.y - area.h * .5;
-        dx = k - scale * (co * k - si * j);
-        dy = j - scale * (si * k + co * j);
+            scale = clamp((active ? start.scale : 1) * hypot(x, y) / max(.5, hypot(u, v)), .01, 100.);
+        dx = cx - area.x - area.w * .5 - scale * (co * k - si * j);
+        dy = cy - area.y - area.h * .5 - scale * (si * k + co * j);
     }
     void draw() {
-        if (tool != MOVE || doc.masking || doc.layer().locked || !doc.layer().shown() || previewActive)
+        if (live.edit || tool != MOVE || doc.masking || doc.layer().locked || !doc.layer().shown() || previewActive)
             return;
         auto v = dev(view);
         if (v.bottom() <= topY || v.y >= bottomY)
@@ -804,8 +951,9 @@ struct TransformFrame {
         RestoreDC(dc, save);
         DeleteObject(pen);
     }
-} xf;
+} xf, dragOrigin;
 #include "path_ops.h"
+#include "perspective.h"
 // Estimate the distinct occupied source blocks in a typical visible scanline.
 int moveStripWidth(Box z) {
     if (z.w <= T || drag != TOOL + MOVE)
@@ -826,6 +974,28 @@ int moveStripWidth(Box z) {
     }
     return demand > CACHE ? T : z.w;
 }
+// Reuse the background below a moving layer, for this drag and view only.
+struct DragBackdrop {
+    vector<P> pixels;
+    uint64_t version = 0;
+    int current = -1, x = 0, y = 0;
+    double scale = 0;
+    Box frame{};
+    bool ready = false;
+    void clear() { vector<P>().swap(pixels); ready = false; }
+    void prepare(Box area) {
+        if (ready && version == doc.id && current == doc.cur && scale == zoom && x == ox && y == oy &&
+            frame.w == area.w && frame.h == area.h && frame.x == area.x && frame.y == area.y)
+            return;
+        clear();
+        frame = area;
+        x = ox; y = oy; current = doc.cur; scale = zoom; version = doc.id;
+        size_t n = size_t(area.w) * area.h;
+        memory();
+        if (n && n < 3600000 && priv + n * sizeof(P) < 73000000)
+            try { pixels.resize(n); } catch (const bad_alloc&) { clear(); }
+    }
+} backdrop;
 void drawCanvas() {
     auto viewport = dev(view);
     Box bounds{ox, oy, max(1, sx(doc.w) - ox), max(1, sy(doc.h) - oy)};
@@ -833,10 +1003,10 @@ void drawCanvas() {
     if (z.empty())
         return;
     int n = max(4, S(9));
-    bool moving = drag == TOOL + MOVE;
+    bool moving = xf.active || drag == TOOL + MOVE;
     if (studio::proofRaster.version && studio::proofRaster.version != doc.id)
         studio::proofRaster.off();
-    bool precise = !moving && studio::proofRaster.current();
+    bool precise = !refining && !moving && !perspective.active && studio::proofRaster.current();
     auto screenSample = [&](int u, int v) {
         return precise ? studio::proofRaster.im.get(u, v) : sample(u, v);
     };
@@ -844,7 +1014,7 @@ void drawCanvas() {
     double cx = az.x + az.w * .5, cy = az.y + az.h * .5;
     GdiFlush();
     int step = moveStripWidth(z);
-    const bool complexStack = moving && doc.needsStackComposite();
+    const bool complexStack = (moving || perspective.active) && doc.needsStackComposite();
     array<float, 40> exposureGains{};
     if (complexStack)
         for (size_t i = 0; i < doc.layers.size(); ++i)
@@ -862,12 +1032,28 @@ void drawCanvas() {
             for (int x = strip; x < stop; x++) {
                 int i = clamp(ix(x), 0, doc.w - 1);
                 P p;
-                if (moving) {
+                if (refining) {
+                    p = edgePreview.pixel(i,j);
+                } else if (perspective.active) {
+                    p = perspective.pixel(i, j, complexStack, exposureGains.data());
+                } else if (moving) {
                     p = 0;
                     double ux = (i + .5 - cx - xf.dx) / xf.scale, uy = (j + .5 - cy - xf.dy) / xf.scale;
                     int tx = int(floor(cx + ux * xf.co + uy * xf.si)),
                         ty = int(floor(cy + uy * xf.co - ux * xf.si));
-                    if (complexStack) {
+                    if (!backdrop.pixels.empty()) {
+                        auto frame = backdrop.frame;
+                        auto& background = backdrop.pixels[(y - frame.y) * frame.w + x - frame.x];
+                        if (!backdrop.ready) {
+                            background = 0;
+                            for (int k = 0; k < doc.cur; ++k) {
+                                auto& layer = doc.layers[k];
+                                if (layer.visible && layer.opacity)
+                                    background = layer.composite(background, i, j);
+                            }
+                        }
+                        p = doc.layer().composite(background, tx, ty);
+                    } else if (complexStack) {
                         p = doc.stackPixel([&](const Layer& layer) -> pair<P, int> {
                             if (&layer != &doc.layer())
                                 return {layer.img.get(i, j), layer.coverage(i, j)};
@@ -925,6 +1111,11 @@ void drawCanvas() {
                         }
                     }
                     }
+                } else if (previewQueue.active) {
+                    p = previewQueue.quickPixel(x, y);
+                } else if (lookSamples.ready && !lookSamples.reduced.empty()) {
+                    auto frame = lookSamples.frame;
+                    p = lookSamples.reduced[(y - frame.y) * frame.w + x - frame.x];
                 } else if (zoom < 1.8 && abs(zoom - 1.) > .001) {
                     double xx = (x - ox + .5) / zoom - .5, yy = (y - oy + .5) / zoom - .5;
                     double delta = zoom < .5 ? .25 / zoom : .5;
@@ -934,11 +1125,19 @@ void drawCanvas() {
                         y1 = clamp(int(floor(yy + .5 + delta)), 0, doc.h - 1);
                     int kx = zoom < .5 ? 128 : rnd(255 * (xx - floor(xx))),
                         ky = zoom < .5 ? 128 : rnd(255 * (yy - floor(yy)));
-                    auto at = [&](int u, int v) {
-                        P t = screenSample(u, v);
+                    auto& cache = lookSamples;
+                    auto at = [&](int u, int v, int slot) {
+                        P t;
+                        if (!cache.pixels.empty()) {
+                            P& raw = cache.pixels[(y - cache.frame.y) * cache.frame.w + x - cache.frame.x].source[slot];
+                            if (!cache.ready)
+                                raw = compositeSample(u, v);
+                            t = previewBefore ? raw : previewPixel(raw);
+                        } else
+                            t = screenSample(u, v);
                         return a(t) == 255 ? t : over(checker(x - ox, y - oy, n), t);
                     };
-                    p = mix(mix(at(x0, y0), at(x1, y0), kx), mix(at(x0, y1), at(x1, y1), kx), ky);
+                    p = mix(mix(at(x0, y0, 0), at(x1, y0, 1), kx), mix(at(x0, y1, 2), at(x1, y1, 3), kx), ky);
                 } else
                     p = screenSample(i, j);
                 if (a(p) != 255)
@@ -946,7 +1145,7 @@ void drawCanvas() {
                 if (grid && zoom >= 7 && ((x - ox) == rnd(i * zoom) || (y - oy) == rnd(j * zoom)))
                     p = mix(p, 0xff717887, 126);
                 row[x] = p;
-                if (doc.sel.active() && doc.sel.has(i, j)) {
+                if (!refining && !xf.active && !selecting() && doc.sel.active() && doc.sel.has(i, j)) {
                     int d = max(1, int(1. / zoom));
                     if ((x == sx(i) || zoom < 1) && (!doc.sel.has(i - d, j) || !doc.sel.has(i + d, j)) ||
                         (y == sy(j) || zoom < 1) && (!doc.sel.has(i, j - d) || !doc.sel.has(i, j + d)))
@@ -999,14 +1198,18 @@ void drawCanvas() {
             t == RECTANGLE || t == ELLIPSE)
             outline(t, sx(ax), sy(ay), sx(bx), sy(by));
     }
-    drawContour();
-    if (doc.sel.active() && !doc.sel.mask.w) {
+    if (!refining)
+        drawContour();
+    if (!refining && !selecting() && doc.sel.active() && !doc.sel.mask.w) {
         auto v = doc.sel.bounds;
         outline(RECTSEL, sx(v.x), sy(v.y), sx(v.right()) - 1, sy(v.bottom()) - 1);
     }
-    if ((tool == BRUSH || tool == ERASE || tool == STAMP || tool == HEAL) && !holdingSpace && view.inside(mx, my) &&
-        !moving) {
-        int rad = max(2, rnd(brush * zoom / 2));
+    if (live.edit)
+        drawTextCursor();
+    if ((refining || (!previewActive && !perspective.active && !live.edit &&
+        (tool == BRUSH || tool == ERASE || tool == STAMP || tool == HEAL))) &&
+        !holdingSpace && view.inside(mx, my) && !moving) {
+        int rad = max(2, rnd((refining ? params[2].value : brush) * zoom / 2));
         SelectObject(dc, GetStockObject(NULL_BRUSH));
         for (int i = 0; i < 2; i++) {
             SelectObject(dc, GetStockObject(i ? WHITE_PEN : BLACK_PEN));
@@ -1099,7 +1302,117 @@ void thumb(const Grid& im, Box box, bool selected, int index) {
 }
 int visibleRows = 0;
 enum { CURVEPOINT = 840, PARAM = 810, PARAMNUM = 814, APPLY = 820, CANCELFX, COMPARE, RESETFX };
+enum { LOOK_LAYER = 850, LOOK_WHOLE, LOOK_FIRST, LOOK_GROUP = 875 };
+void photoPanel() {
+    int x = side + 14, w = W - side - 40, half = (w - 8) / 2;
+    int chosen = params[0].value, group = studio::lookPosition(chosen) / 4;
+    int y = view.y + 19, row = clamp((H - view.y - 416) / 2, 54, 133);
+    label({x, y, w, 32}, L"照片预设", TXT, 0, logoFont);
+    bool pinned = favorites[chosen] > 0;
+    if (doc.sel.active())
+        label({x + 83, y, w - 158, 32}, L"仅选区", MUTED, 1, smallFont);
+    chip(TOGGLE_FAVORITE, {x + w - 74, y + 2, 74, 28}, pinned ? L"已收藏" : L"收藏", pinned);
+    y += 41;
+    chip(LOOK_LAYER, {x, y, half, 30}, L"当前图层", !previewWhole);
+    chip(LOOK_WHOLE, {x + half + 8, y, half, 30}, L"全图副本", previewWhole);
+    y += 36;
+    label({x, y, w, 23}, previewWhole ? L"生成 8 位副本，原图层隐藏保留" : doc.layer().name, MUTED, 0, smallFont);
+    y += 30;
+    for (int i = 0; i < studio::lookGroupCount; ++i) {
+        int left = x + w * i / studio::lookGroupCount;
+        Box z{left, y, x + w * (i + 1) / studio::lookGroupCount - left, 31};
+        if (hover == LOOK_GROUP + i)
+            rr(z, HOVER);
+        label(z, studio::lookGroups[i].name, group == i ? ACC : MUTED, 1, headFont);
+        if (i == group)
+            rr({z.x + 6, y + 30, z.w - 12, 3}, ACC, 2);
+        hit(LOOK_GROUP + i, z, Str(studio::lookGroups[i].name) + L"预设    ← → 切换分组");
+    }
+    y += 45;
+    for (int slot = 0; slot < 4; ++slot) {
+        int i = studio::lookGroups[group].ids[slot];
+        Box cell{x + (half + 8) * (slot % 2), y + row * (slot / 2), half, row - 7};
+        bool selected = chosen == i, large = row >= 86;
+        rr(cell, selected ? ACC : hover == LOOK_FIRST + i ? HOVER : SOFT, 7);
+        int width = large ? min(half - 10, (row - 40) * 3 / 2) : min(half - 65, (row - 16) * 3 / 2);
+        int height = width * 2 / 3;
+        auto z = dev({cell.x + (large ? (half - width) / 2 : 5),
+                      cell.y + (large ? 5 : (cell.h - height) / 2), width, height});
+        if (z.y < bottomY && z.bottom() > topY && z.x >= 0 && z.right() <= pw) {
+            GdiFlush();
+            for (int j = max(z.y, topY); j < min(z.bottom(), bottomY); ++j)
+                for (int k = 0; k < z.w; ++k) {
+                    P p = lookThumbs[slot][(j - z.y) * thumbH / z.h * thumbW + k * thumbW / z.w];
+                    band.ptr[(j - topY) * pw + z.x + k] = over(checker(k, j, S(4)), p);
+                }
+        }
+        Box title = large ? Box{cell.x, cell.y + height + 5, half, cell.h - height - 5}
+                          : Box{cell.x + width + 5, cell.y, half - width - 5, cell.h};
+        label(title, studio::photoLooks[i].name, selected ? ONACC : TXT, 1, large ? headFont : smallFont);
+        hit(LOOK_FIRST + i, cell, studio::lookHints[i]);
+    }
+    y += row * 2;
+    label({x, y, w, 24}, studio::lookHints[chosen], MUTED, 0, smallFont);
+    y += 31;
+    label({x, y, w - 65, 27}, L"强度");
+    chip(PARAMNUM + 1, {x + w - 60, y, 60, 27}, num(params[1].value) + L"%");
+    track(PARAM + 1, {x + 5, y + 31, w - 10, 26}, params[1].value, 100, L"预设强度");
+    y += 64;
+    chip(COMPARE, {x, y, half, 30}, previewBefore ? L"返回预览  \\" : L"查看原图  \\", previewBefore);
+    chip(RESETFX, {x + half + 8, y, half, 30}, L"重置强度");
+    y += 43;
+    chip(CANCELFX, {x, y, half, 34}, L"取消");
+    Box apply{x + half + 8, y, half, 34};
+    rr(apply, ACC);
+    label(apply, L"应用", ONACC, 1, headFont);
+    hit(APPLY, apply);
+}
+void edgePanel() {
+    int x = side+16, w = W-side-44, y = view.y+21, half = (w-8)/2;
+    label({x,y,w,32}, L"边缘优化", TXT, 0, logoFont);
+    label({x,y,w,32}, L"当前层预览", MUTED, 2, smallFont);
+    y += 39;
+    const wchar_t* labels[] = {L"透明",L"黑底",L"白底",L"蒙版",L"叠加"};
+    for (int k=0;k<5;++k) {
+        int left = x + k*(w+4)/5;
+        chip(EDGE_CHECKER+k,{left,y,x+(k+1)*(w+4)/5-left-4,30},labels[k],
+             edgePreview.background == EDGE_CHECKER+k);
+    }
+    y += 43;
+    label({x,y,w-113,28},L"边缘半径",TXT);
+    chip(EDGE_LESS,{x+w-109,y,28,28},L"−");
+    label({x+w-81,y,53,28},num(edgePreview.radius)+L" px",ACC,1,smallFont);
+    chip(EDGE_MORE,{x+w-28,y,28,28},L"+");
+    y+=40;
+    int step = clamp((H-view.y-334)/3,53,70);
+    for (int i=0;i<3;++i) {
+        auto& p = params[i];
+        label({x,y,w-60,25},p.name);
+        chip(PARAMNUM+i,{x+w-54,y,54,25},num(p.value));
+        track(PARAM+i,{x+4,y+26,w-8,23},p.value-p.lo,p.hi-p.lo,p.name);
+        y+=step;
+    }
+    chip(EDGE_ADD,{x,y,half,30},L"＋ 保留",!edgePreview.erase);
+    chip(EDGE_SUB,{x+half+8,y,half,30},L"− 擦除",edgePreview.erase);
+    y+=40;
+    chip(COMPARE,{x,y,half,30},previewBefore ? L"返回预览" : L"原始选区",previewBefore);
+    chip(RESETFX,{x+half+8,y,half,30},L"重置参数");
+    y+=43;
+    chip(CANCELFX,{x,y,half,34},L"取消");
+    Box z{x+half+8,y,half,34};
+    rr(z,ACC);
+    label(z,L"生成蒙版",ONACC,1,headFont);
+    hit(APPLY,z,L"生成蒙版    Enter");
+    if (y + 92 < H-58) {
+        label({x,y+46,w,23},L"Alt 反向涂抹    [ ] 调整笔径",MUTED,0,smallFont);
+        label({x,y+69,w,23},L"Ctrl+Z 撤回最近 8 笔",MUTED,0,smallFont);
+    }
+}
 void adjustmentPanel() {
+    if (refining)
+        return edgePanel();
+    if (adjustment == PHOTO_LOOK)
+        return photoPanel();
     int x = side + 18, w = W - side - 48;
     int tabOffset = view.y - 102;
     label({x, 128 + tabOffset, w, 35}, effectNames[adjustment], TXT, 0, logoFont);
@@ -1146,7 +1459,43 @@ void adjustmentPanel() {
     if (y + 70 <= H - 48)
         label({x, y + 44, w, 26}, L"Ctrl+Enter 应用到副本", MUTED, 1, smallFont);
 }
+Box textField() {
+    return {side + 19, view.y + 72, W - side - 50, clamp(H - view.y - 385, 86, 184)};
+}
+void textPanel() {
+    auto z = textField();
+    auto& s = live.spec;
+    int x = z.x, w = z.w, half = (w - 8) / 2;
+    plate({side, view.y + 12, W - side - 12, H - view.y - 60});
+    label({x, view.y + 23, w, 34}, live.replace ? L"编辑文字" : L"新建文字", TXT, 0, logoFont);
+    rr({x - 3, z.y - 4, w + 6, z.h + 8}, SOFT);
+    int y = z.bottom() + 11;
+    label({x, y, w, 23}, L"Enter 换行  ·  Ctrl+Enter 确认", MUTED, 0, smallFont);
+    y += 37;
+    rr({x, y, half, 32}, SOFT);
+    P picked = selectedInk();
+    rr({x + 6, y + 5, 22, 22}, alpha(picked, 255), 4);
+    label({x + 32, y, half - 33, 32}, hex(picked), TXT, 0, smallFont);
+    hit(COLOR, {x, y, half, 32}, L"输入文字色值");
+    chip(TYPE_PICK, {x + half + 8, y, half, 32}, live.picking ? L"单击画布" : L"吸管取色", live.picking);
+    y += 44;
+    chip(TYPE_ALPHA, {x, y, half, 31}, L"不透明度 " + num(rnd(a(s.ink) / 2.55)) + L"%");
+    chip(TYPE_SPACING, {x + half + 8, y, half, 31}, L"段落与间距");
+    y += 43;
+    chip(TYPE_POSITION, {x, y, w, 30}, L"位置    X  " + num(s.x) + L"      Y  " + num(s.y));
+    y += 43;
+    auto range = textRange();
+    label({x,y,w,23}, range.first != range.second ? L"选中字词    可改字体、大小、颜色" :
+          L"拖选文字局部排版，Alt 取色", MUTED,0,smallFont);
+    y += 37;
+    chip(TYPE_CANCEL, {x, y, half, 34}, L"取消  Esc");
+    Box apply{x + half + 8, y, half, 34};
+    rr(apply, ACC);
+    label(apply, L"确认", ONACC, 1, headFont);
+    hit(TYPE_APPLY, apply);
+}
 #include "panels.h"
+void drawSearch();
 void paint(HDC dest, RECT rc) {
     if (!doc.w || pw <= 0 || ph <= 0 || W < 800 || H < 550)
         return;
@@ -1155,6 +1504,31 @@ void paint(HDC dest, RECT rc) {
     band.make(pw, bh);
     dc = band.dc;
     auto v = dev(view);
+    auto area = Box{ox, oy, max(1, sx(doc.w) - ox), max(1, sy(doc.h) - oy)}.cut(v);
+    bool entire = !area.empty() && rc.left <= area.x && rc.right >= area.right() &&
+                  rc.top <= area.y && rc.bottom >= area.bottom();
+    if (gradeComposite && zoom < .9 && !doc.sel.active() && !area.empty() &&
+        (entire || lookSamples.ready || previewQueue.active))
+        lookSamples.prepare(area, zoom, ox, oy);
+    else if (!lookSamples.pixels.empty())
+        lookSamples.clear();
+    if (!lookSamples.pixels.empty() && !area.cut(updateArea).empty()) {
+        LookPass pass{lookSamples, params[0].value, previewBefore ? 0 : params[1].value, max(4,S(9))};
+        if (!previewQueue.schedule(pass)) {
+            if (entire)
+                pass.collect();
+            pass.compute();
+        }
+    }
+    if (drag == TOOL + MOVE && doc.cur > 0 && doc.cur + 1 == int(doc.layers.size()) &&
+        !doc.masking && !doc.sel.active() && !doc.needsStackComposite() && doc.layer().shown() &&
+        any_of(doc.layers.begin(), doc.layers.end(), [](auto& l) {
+            return l.visible && (l.mask.w || l.mode || l.opacity != 255);
+        }) &&
+        !area.empty() && (entire || backdrop.ready))
+        backdrop.prepare(area);
+    else if (!backdrop.pixels.empty())
+        backdrop.clear();
     bool canvasOnly = !tipVisible && !controls.empty() && rc.left >= v.x && rc.right <= v.right() &&
                       rc.top >= v.y && rc.bottom <= v.bottom();
     if (!canvasOnly)
@@ -1164,15 +1538,24 @@ void paint(HDC dest, RECT rc) {
         bottomY = min(int(rc.bottom), topY + bh);
         rawRect(0, topY, pw, bottomY - topY, BACK);
         drawCanvas();
-        xf.draw();
+        if (perspective.active)
+            perspective.draw();
+        else
+            xf.draw();
         if (!canvasOnly) {
             toolbar();
             dock();
             status();
             tooltip();
         }
+        drawSearch();
         collecting = false;
         BitBlt(dest, rc.left, topY, rc.right - rc.left, bottomY - topY, dc, rc.left, 0, SRCCOPY);
+    }
+    if (entire) {
+        backdrop.ready = !backdrop.pixels.empty();
+        if (!previewQueue.active)
+            lookSamples.ready = !lookSamples.pixels.empty();
     }
 }
 

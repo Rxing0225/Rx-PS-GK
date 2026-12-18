@@ -52,17 +52,7 @@ vector<POINT> contour() {
 }
 void selectContour() {
     check(doc.path.size() >= 3, L"请先用钢笔添加至少三个锚点。");
-    auto previous = doc.sel;
-    doc.sel = {};
-    try {
-        lassoSelect(contour());
-        check(doc.sel.active() && any_of(doc.sel.mask.data.begin(), doc.sel.mask.data.end(),
-                                         [](const auto& block) { return bool(block); }),
-              L"路径未围出画布内区域，原选区已保留。");
-    } catch (...) {
-        doc.sel = move(previous);
-        throw;
-    }
+    lassoSelect(contour(), true);
 }
 void drawContour() {
     if (tool != PEN_TOOL || doc.path.empty())

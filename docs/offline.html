@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>快速上手 · 2.1.0</title>
+<title>快速上手 · 2.5.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#141815;color:#ebecf3;font:16px/1.85 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}main{max-width:1090px;margin:auto;padding:42px 5% 84px}header{display:flex;align-items:center;gap:12px;color:#faf8f1;font-weight:600}header svg{width:40px;fill:#faf8f1}header span{margin-left:auto;font:14px Segoe UI;color:#aaaebe}h1{font-size:clamp(32px,5vw,48px);line-height:1.25;letter-spacing:-1px;margin:36px 0 12px}h2{font-size:24px;margin-top:40px}p{color:#c3c6d1;margin:8px 0}strong{color:#f4f1ff}img{margin:20px auto 0;width:100%;display:block;border:1px solid #3f434e;border-radius:13px}kbd{background:#313931;color:#ebf4eb;border:1px solid #50515f;border-radius:5px;padding:2px 7px;white-space:nowrap;font:14px/2 "Segoe UI",sans-serif}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:14px;margin-top:25px}section{background:#252b26;border-radius:14px;padding:20px}section b{color:#bce7bd}table{width:100%;text-align:left;border-collapse:collapse}td{border-bottom:1px solid #39413a;padding:10px 8px;vertical-align:top}td:first-child{width:37%;color:#bce7bd}aside{border-left:3px solid #bce7bd;background:#252b26;padding:13px 19px;margin:23px 0;border-radius:0 10px 10px 0}li{color:#c2c6d2;margin:8px 0}footer{color:#989fb3;font-size:13px;margin-top:35px;border-top:1px solid #39413a;padding-top:15px}
 .looks {margin-top:28px}.looks input{position:absolute;opacity:0;pointer-events:none}.looks label{border-radius:10px;cursor:pointer;background:#252b26;color:#c0c9c1;display:inline-block;padding:8px 18px;margin:0 4px 12px 0;font-size:15px}
@@ -10,9 +10,55 @@
 @media(max-width:670px){.looks label{font-size:14px;padding:6px 11px}}
 a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .grid{gap:16px}main>p{max-width:73ch}</style>
 <main>
-<header><svg viewBox="0 0 1024 957"><g transform="translate(-57.3023 -79.6279) scale(11.1628)"><path fill-rule="evenodd" d="M8 10H86L55 41L38 26L26 38L8 22Z M8 39L28 57L39 46L58 64L35 90H8Z M65 45L94 16V39L79 54L94 67V90H51L73 65L55 49Z"/></g></svg><span>2.1.0　/　Windows x64</span></header>
+<header><svg viewBox="0 0 1024 957"><g transform="translate(-57.3023 -79.6279) scale(11.1628)"><path fill-rule="evenodd" d="M8 10H86L55 41L38 26L26 38L8 22Z M8 39L28 57L39 46L58 64L35 90H8Z M65 45L94 16V39L79 54L94 67V90H51L73 65L55 49Z"/></g></svg><span>2.5.0　/　Windows x64</span></header>
 <h1>从原片到交付</h1>
-<p>打开同一文件夹里的 <strong>图像编辑器.exe</strong>，把 <strong>光影练习.rxp</strong> 拖进窗口。选中「暮色 · 浮点天光」，按右侧的 + 0.25 或 − 0.25 观察天空变化。原始数据留在带 S 的智能对象内。</p>
+<p>先在「分层示例」试试这几个操作。只改变选区不会触发未保存提示。保存作品前，请先确认正在编辑的文字和调色。</p>
+<h2>从手头的工作开始</h2>
+<div class="grid">
+<section><b>做海报 · 标准</b><p>右侧「设计」可选文字、魔棒、选区、变换、编组和对齐。选择智能对象时，可直接替换素材。</p></section>
+<section><b>调照片 · 修图</b><p>先看采样直方图，再试预设、曲线或修复画笔。选择智能对象可微调曝光、显影和输出母版。</p></section>
+<section><b>随时换重点</b><p>两个工作区都有全部操作。只想临时看颜色或修图时，点右侧标签即可。正在调色、打字或变换时切换工作区，确认后回到新面板。</p></section>
+</div>
+<h2>先搜想做的事</h2>
+<p>搜索框留空时会按工作区推荐操作。可试常用拼音 mobang、quxian、xiufu。需要常用键位时，打开「编辑 → 自定义快捷键」，选择 Ctrl + Alt + 1 至 6 对应的命令。</p>
+<p>点击顶部「帮助」右边的搜索，或按 <kbd>Ctrl + F</kbd>、<kbd>Ctrl + K</kbd>。输入「取色」「逆光」「美食」「curves」或「Ctrl+M」，结果随输入更新。用上下键选中一项，Enter 执行，Esc 关闭，也可直接单击结果。搜索照片预设会先进入预览。</p>
+<a href="images/search.png"><img src="images/search.png" alt="实时搜索菜单、工具和预设"></a>
+<h2>选择与撤销</h2>
+<p>按 Shift + M 切换矩形和椭圆，O 仍可直达椭圆。已有选区时，在鼠标按下前按住 Shift 加选，按 Alt 减选，按 Shift + Alt 取交集。魔棒、矩形、椭圆和套索都支持。结果为空时保留原选区，Ctrl + D 可取消。需要正方形或正圆时，先开始新的框选再按 Shift。</p>
+<p>按 <kbd>W</kbd> 单击相近色块，再按 <kbd>M</kbd> 框选一片区域。按 <kbd>Ctrl + Z</kbd> 恢复魔棒选区，按 <kbd>Ctrl + Shift + Z</kbd> 重做框选。拖到一半可以按 Esc 放弃。取消选区、反选、套索和路径转选区同样可撤销。</p>
+<h2>把边缘看清楚再生成蒙版</h2>
+<p>先用魔棒或选框做出选区，在标准或修图面板中点「边缘优化」，也可按 <kbd>Ctrl + Alt + R</kbd>。当前图层要可见、未锁定、没有已有蒙版。预览只显示这一层。</p>
+<div class="grid">
+<section><b>检查轮廓</b><p>切换黑底和白底看亮边、暗边。「蒙版」显示保留程度，白色保留，黑色隐藏。「叠加」用红色标出被遮住的部分。</p></section>
+<section><b>调整边缘</b><p>先试 3 像素半径。边缘保护越高，越依赖颜色和透明度差异。往左收缩边缘，往右扩张。按反斜杠键对照原始选区。</p></section>
+<section><b>补回细节</b><p>选择「保留」或「擦除」后拖动，Alt 临时反向，方括号调笔径。Ctrl + Z 可撤回最近 8 笔。重置参数保留笔迹。Enter 生成蒙版，Esc 放弃本次修边。</p></section>
+</div>
+<a href="images/edge-preview.png"><img loading="lazy" src="images/edge-preview.png" alt="在黑底上检查落日边缘和修边笔参数"></a>
+<h2>组合变换只确认一次</h2>
+<p>按 <kbd>Ctrl + T</kbd>。拖动移动，角点等比缩放，圆点旋转。方向键移动 1 像素，按住 Shift 移动 10 像素。Enter 一次确认，Esc 取消。要指定宽高百分比或精确角度，用「编辑 → 数值变换」。处理蒙版时 Ctrl + T 会直接打开数值输入。保留原始文字时请先复制图层，再旋转或缩放。</p>
+<h2>边输入，边看画布</h2>
+<p>按 <kbd>T</kbd> 单击画布并输入文字，Enter 换行。点「段落与间距」，设置文本框宽度就会自动换行。单击文字可定位光标，单击空白位置可移动整段。</p>
+<p>在画布或侧栏拖选要强调的字词。顶部可更换字体和字号，<kbd>Ctrl + B</kbd> 切换粗体。按住 Alt 单击画面取色，或点右侧色块输入色值。选中文字时，顶部显示所选开头的字体和字号，侧栏色块显示其颜色。未选字时改样式会作用于整段。</p>
+<a href="images/paragraph-style.png"><img loading="lazy" src="images/paragraph-style.png" alt="同一文字层的标题和正文使用不同字号，来信两字单独取色"></a>
+<p>混排过程中可用 Ctrl + Z 撤销，Ctrl + Shift + Z 重做。按 <kbd>Ctrl + Enter</kbd> 确认整层，Esc 取消。退出编辑后，选中文字层再按 I 点击画布能统一整层字色。</p>
+<aside>RXP10 需要 Rx-PS 2.5.0 或更新的兼容版本。只给点文字局部改色仍可用 RXP9。打开旧稿后建议先用 Ctrl+Shift+S 另存，保留原文件。工程记录字体名称，不嵌入字体文件。换电脑时请核对字体和换行。普通分层 PSD 可由 Rx-PS 读取自有文字信息，Photoshop 等外部软件读取的是像素。</aside>
+<h2>给照片试色</h2>
+<p>点右上角「收藏」记住当前风格和强度。在「滤镜」中调用收藏，或在另一份文档中选择「套用上次调色」。套用后可继续微调，按 Esc 不会写入图层。无选区的整图试色在缩放低于 90%、可见区域 6 万至 160 万像素且内存足够时可先显示粗略效果。调整强度或切换风格后，请等细化完成再判断细节。</p>
+<p>共 20 种。← → 切换分组，↑ ↓ 按顺序切换风格，右侧面板上用滚轮也可以。切换风格会保留当前强度。以下数值是试色起点，可按画面调整。</p>
+<table>
+<tr><td>修光</td><td>通透去灰、逆光提亮、柔化高光、室内去黄。先试 40–65%，检查亮部是否还有纹理。</td></tr>
+<tr><td>人像</td><td>自然肤色、柔光人像、暖调婚礼、日系清透。从 25–50% 起，观察肤色和白衣。处理按颜色与明暗生效，不会自动识别人脸。</td></tr>
+<tr><td>风光</td><td>晴日、山林层次、海岸蓝调、琥珀暮色。先试 45–70%，留意天空与植被的饱和度。</td></tr>
+<tr><td>商拍</td><td>白底商品、美食暖鲜、建筑冷灰、霓虹街景。商品从 20–40% 起步。白底只会提亮浅色低饱和区域，商品校色需对照实物。</td></tr>
+<tr><td>氛围</td><td>青橙电影、褪色胶片、冷调夜景、银盐黑白。黑白设为 100% 才完全去色。</td></tr>
+</table>
+<a href="images/light.png"><img src="images/light.png" alt="修光分组及强度控制"></a>
+<p>选择「滤镜 → 照片预设」或按 <kbd>Ctrl + Shift + A</kbd>。单击缩略图再调强度，按反斜杠键切换原图与预览。Enter 应用，Esc 取消。强度为 0 时不改图。有选区时仅对选区调色。</p>
+<a href="images/looks.png"><img src="images/looks.png" alt="青橙电影照片预设，强度 78%"></a>
+<p>「当前图层」可直接修改普通像素，Ctrl + Enter 应用到副本。文字自动保留原层。「全图副本」将可见画面合成为新的 8 位图层，隐藏原图层。按 Ctrl + Z 恢复原图层的可见性。需要保留高精度时，选中智能对象并使用「当前图层」，局部调整可借助蒙版。</p>
+<aside>没有更高版本的排版属性时，智能对象用最初 8 种预设保存为 RXP7，用 2.3.0 新增的 12 种预设保存为 RXP8。向旧版本交付时，请保留分层工程，再导出通用图片。</aside>
+<h2>智能对象与原片</h2>
+<p>打开同一文件夹里的 <strong>图像编辑器.exe</strong>，把 <strong>光影练习.rxp</strong> 拖进窗口。选中「暮色 · 浮点天光」，点右侧「修图」，按 + 0.25 或 − 0.25 观察天空变化。原始数据留在带 S 的智能对象内。</p>
 <a href="images/studio.png"><img src="images/studio.png" alt="实机智能对象面板与 32 位浮点练习工程"></a>
 <div class="grid">
 <section><b>01　显影和修色</b><p>双击带 S 的缩略图，调整曝光、冷暖、色调、饱和度与对比度。曝光输入 100 表示增加一档。<kbd>Ctrl + M</kbd> 调曲线，<kbd>Enter</kbd> 应用，<kbd>Ctrl + Enter</kbd> 应用到副本。原图可以随时恢复。</p></section>
@@ -25,7 +71,7 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <li><kbd>Ctrl + N</kbd> 新建画布时可选商品主图、详情页、竖版社媒等尺寸。用「文件 → 批量导出打开的文档」选择 PNG 或 JPEG 预设，同名文件会保留。</li>
 <li>整理好可复用的图层后，选「文件 → 保存为工作流模板」。打开 .rxpt 即从模板建立新稿，首次保存时选择新的 RXP 路径。</li>
 <li>选「颜色范围」找到全画布的近似颜色。可先扩张或收缩选区，再用「选区羽化为蒙版」制作软边。按 Shift 点击图层行多选，可批量显隐、锁定和对齐。通过视图菜单添加参考线并启用吸附。</li>
-<li>文字工具顶部的字体按钮可打开本机字体列表和预览。应用只保存当前支持的字体名、字号和粗体。</li>
+<li>文字工具顶部的字体按钮可以预览本机字体。字体名称、字号、粗体和局部字色随工程保存。透明度对整层文字生效。</li>
 <li><kbd>Ctrl + K</kbd> 搜索当前可用的菜单、工具和快捷键。参考线与吸附设置随 RXP6 保存。高精度图稿使用母版导出。</li>
 </ul>
 <h2>用路径和图层组整理一张海报</h2>
@@ -33,13 +79,15 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <a href="images/design.png"><img loading="lazy" src="images/design.png" alt="工具栏底部的修复画笔与钢笔、四个曲线锚点、蓝色参考线和图层组"></a>
 <p>按 <kbd>P</kbd>，在画布上单击加锚点，按下并拖动可拉出对称手柄。Ctrl 拖动锚点可以改位置，退格键去掉末点。三个以上锚点按回车将闭合轮廓转为选区。可接着选择「选择 → 选区羽化为蒙版」。再次按 P 继续编辑原路径。每个工程有一条工作路径，最多 256 个锚点。</p>
 <p>选中图像或文字的缩略图，打开「图层 → 图层样式 · 颜色叠加」。输入六位色值和强度，保留原像素和透明度。强度调到 0 即移除。选择文字层还可以在「段落宽度与对齐」调附加字距与行距，单位为像素。设置额外行距时文本按可容纳的字符换行。</p>
-<p>保存工程时，编组、非零颜色叠加、路径、参考线、开启吸附或非零文字间距会启用 RXP6。旧版不能读取 RXP6。请先另存工作稿。</p>
+<p>保存工程时，编组、非零颜色叠加、路径、参考线、开启吸附或非零文字间距会至少启用 RXP6。2.0.0 无法读取 RXP6。请先另存工作稿。</p>
 <h2>修复与透视</h2>
 <p>在普通像素图层按 <kbd>Ctrl + J</kbd> 复制一层，按 <kbd>J</kbd> 切换修复画笔。按住 Alt 单击邻近的干净纹理，松开 Alt 后涂抹瑕疵。画笔按边缘样本校正源与目标的色差，保留目标透明度。跨越强烈明暗边界时，请缩小笔径并重新取样。智能对象先用「图层 → 创建 8 位像素副本」。</p>
-<p>需要给包装贴图时，取消选区，选中未参与剪贴的图层。打开「编辑 → 四角透视副本」，从左上角开始顺时针输入画布四角的目标坐标。输出为 8 位像素副本，原层会隐藏保留。画布外部分被裁切，四边形不能交叉或内凹。</p>
+<p>需要给包装贴图时，取消选区，选中未参与剪贴的图层。打开「编辑 → 四角透视副本」，拖动画布四角预览，也可从左上角起顺时针输入目标坐标。按 Enter 确认，Esc 取消。输出为 8 位像素副本，原层会隐藏保留。画布外部分被裁切，四边形不能交叉或内凹。</p>
+<a href="images/perspective.png"><img src="images/perspective.png" alt="直接拖动天光图层的四角，松开后可继续微调"></a>
 <h2>把整个目录转换为交付图</h2>
-<p>「文件 → 批量转换文件夹」读取输入目录当前层的 PNG、JPEG、BMP、TIFF 和 RXP，选用 PNG 或白底 JPEG，再指定不同的输出目录。仅读磁盘上已保存的内容，TIFF 仅首页。输出 8 位 sRGB 合成，保留原文件名并追加扩展名。目标已存在时跳过，取消在当前文件完成后生效。每批最多 1000 个文件，跳过隐藏、系统、离线和重解析项。</p>
+<p>「文件 → 批量转换文件夹」读取输入目录当前层的 PNG、JPEG、BMP、TIFF 和 RXP，选用 PNG 或白底 JPEG，可选整图调色和强度，默认不调色。指定不同的输出目录。仅读磁盘上已保存的内容，TIFF 仅首页。输出 8 位 sRGB 合成，保留原文件名并追加扩展名。目标已存在时跳过，取消在当前文件完成后生效。每批最多 1000 个文件，跳过隐藏、系统、离线和重解析项。</p>
 <h2>哪种文件适合这次交付</h2>
+<p>点「文件 → 导出检查」先看有哪些隐藏图层、蒙版、文字和智能对象。导出 JPEG 或 BMP 时若检测到透明区域，将提示铺白。遇到合层或精度变化，请先另存 RXP 原稿。</p>
 <table>
 <tr><td>RXP 分层工程</td><td>保存智能对象的嵌入源、变换、显影、调整、ICC、文字、普通图层与蒙版。复制图层共享源数据，替换其中一份不会改动另一份。另存时不包含撤销历史。2.0.0 能读 RXP2，1.1.0 不能读取 RXP。</td></tr>
 <tr><td>印刷和高精度母版</td><td>选 TIFF。RGB 或 CMYK 支持 8 位、16 位整数和 32 位浮点。可见图层在目标空间逐行合成。保留透明区域时会写额外的 Alpha 通道。印厂只收四通道时，请加不透明白底并确认实际交付规格。</td></tr>
@@ -70,8 +118,8 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <input id="s1" name="view" type="radio" checked><label for="s1">深松 · 标准</label>
 <input id="s2" name="view" type="radio"><label for="s2">暖白 · 修图</label>
 <input id="s3" name="view" type="radio"><label for="s3">石墨 · 专注</label>
-<figure class="p1"><p>适合绘画与合成。颜色、混合模式和图层同时可见。点击颜色框旁的箭头可以收起色板。</p><a href="images/standard.png"><img src="images/standard.png" alt="深松色标准工作区实机截图"></a></figure>
-<figure class="p2"><p>适合照片调整。右上方展示合成画面的采样亮度直方图，下面的六个快捷入口作用于当前图层或蒙版。</p><a href="images/photo.png"><img src="images/photo.png" alt="暖白色修图工作区实机截图"></a></figure>
+<figure class="p1"><p>默认突出图层、文字和变换。点「颜色」展开色板，点向上箭头给图层腾出空间。</p><a href="images/standard.png"><img src="images/standard.png" alt="深松色标准工作区实机截图"></a></figure>
+<figure class="p2"><p>适合照片调整。右上方展示合成画面的采样亮度直方图，下面可试照片预设、明暗与修复。</p><a href="images/photo.png"><img src="images/photo.png" alt="暖白色修图工作区实机截图"></a></figure>
 <figure class="p3"><p>适合检查构图或放大查看细节。两侧面板收起，顶部仍能调画笔。按 Tab 回到之前的工作区。</p><a href="images/focus.png"><img src="images/focus.png" alt="石墨色专注工作区实机截图"></a></figure>
 </div>
 <p><kbd>F6</kbd> 切换配色　 <kbd>F7</kbd> 切换布局　 <kbd>Tab</kbd> 进入或退出专注模式。配色只改变界面，不影响图片和导出结果。</p>
@@ -87,7 +135,7 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <a href="images/curves.png"><img loading="lazy" src="images/curves.png" alt="曲线调整面板，阴影 64、中间调 160、高光 192"></a>
 <aside>按 Tab 检查构图。用 Ctrl + S 保存「晚霞.rxp」，留着下次继续修改。用 Ctrl + Shift + E 导出「晚霞.png」，这份适合分享。</aside>
 <h2>试一次可编辑的海报</h2>
-<p>在文件夹中找到 <strong>晚风入画.psd</strong>，把它拖进编辑器。右侧顶层缩略图带有 T 标记。双击该缩略图或选中后按 <kbd>Ctrl + Enter</kbd>，试着把标题改成「夏夜来信」，输入 <kbd>\n</kbd> 可以换行。双击名称仍可改图层名。</p>
+<p>在文件夹中找到 <strong>晚风入画.psd</strong>，把它拖进编辑器。右侧顶层缩略图带有 T 标记。双击该缩略图或选中后按 <kbd>Ctrl + Enter</kbd>，试着把标题改成「夏夜来信」，按 Enter 换行，再按 Ctrl + Enter 确认。双击名称仍可改图层名。</p>
 <p>选中文字层后，在「图层 → 段落宽度与对齐」输入文本框宽度，文字会自动换行，可选左对齐、居中或右对齐。宽度为 0 时使用点文字。带段落文本框的工程至少使用 RXP3。</p>
 <p>将素材层放在基底上方，选择「图层 → 剪贴至下方基底」。基底的透明度决定剪贴可见范围。只用剪贴时保存为 RXP4。常规 PSD 像素副本为单层合成，保留简单结构请改选「导出 PSD 组与剪贴结构」。</p>
 <a href="images/typography.png"><img src="images/typography.png" alt="顶层文字和带 T 的缩略图"></a>
@@ -108,8 +156,8 @@ a{color:#bce7bd}a:focus-visible{outline:3px solid #bce7bd;outline-offset:4px} .g
 <tr><td>图层与蒙版</td><td>右侧拖动图层可改变顺序。双击图层改名，右键展开操作，滚轮浏览更多图层。点击不透明度数字可精确输入百分比。<kbd>Ctrl + Shift + N</kbd> 新建，<kbd>Ctrl + J</kbd> 复制整层或选区，<kbd>Ctrl + E</kbd> 向下合并。选好区域后添加蒙版，黑色隐藏、白色显示。单击图像缩略图退出蒙版编辑。</td></tr>
 <tr><td>选择与裁剪</td><td><kbd>M</kbd> 矩形，<kbd>O</kbd> 椭圆，<kbd>L</kbd> 套索，<kbd>W</kbd> 魔棒。<kbd>Ctrl + A</kbd> 全选，<kbd>Ctrl + D</kbd> 取消，<kbd>Ctrl + Shift + I</kbd> 反选。<kbd>C</kbd> 拖出裁剪范围，按 Enter 确定或 Esc 取消。</td></tr>
 <tr><td>绘画与修图</td><td><kbd>B</kbd> 画笔，<kbd>E</kbd> 橡皮，<kbd>[</kbd> 和 <kbd>]</kbd> 调笔径，Alt 单击取色。<kbd>S</kbd> 仿制图章模式下，Alt 单击当前图层指定源点，再拖动绘制。<kbd>I</kbd> 吸管，<kbd>X</kbd> 交换前景背景色，<kbd>D</kbd> 恢复黑白。</td></tr>
-<tr><td>填充与形状</td><td><kbd>G</kbd> 油漆桶，<kbd>U</kbd> 线性或径向渐变，<kbd>K</kbd> 直线，<kbd>R</kbd> 矩形，<kbd>Y</kbd> 椭圆。按住 Shift 约束形状比例或直线方向。<kbd>T</kbd> 单击放置文字，输入 <kbd>\n</kbd> 换行。本程序创建的文字层可在本程序重开后继续编辑。</td></tr>
-<tr><td>调整与变换</td><td><kbd>Ctrl + T</kbd> 输入精确变换值，<kbd>Ctrl + Alt + I</kbd> 修改图像大小，<kbd>Ctrl + Alt + C</kbd> 调整画布。普通像素层移动、置入、变换时，超出画布的部分会被裁掉，建议先扩大画布或复制图层。</td></tr>
+<tr><td>填充与形状</td><td><kbd>G</kbd> 油漆桶，<kbd>U</kbd> 线性或径向渐变，<kbd>K</kbd> 直线，<kbd>R</kbd> 矩形，<kbd>Y</kbd> 椭圆。按住 Shift 约束形状比例或直线方向。<kbd>T</kbd> 单击放置文字，按 Enter 换行。本程序创建的文字层可在本程序重开后继续编辑。</td></tr>
+<tr><td>调整与变换</td><td><kbd>Ctrl + T</kbd> 直接拖动变换，数值输入用「编辑 → 数值变换」，<kbd>Ctrl + Alt + I</kbd> 修改图像大小，<kbd>Ctrl + Alt + C</kbd> 调整画布。普通像素层移动、置入、变换时，超出画布的部分会被裁掉，建议先扩大画布或复制图层。</td></tr>
 <tr><td>颜色与滤镜</td><td><kbd>Ctrl + L</kbd> 色阶，<kbd>Ctrl + M</kbd> 三点曲线，<kbd>Ctrl + U</kbd> 色相与饱和度，<kbd>Ctrl + B</kbd> 色彩平衡，<kbd>Ctrl + I</kbd> 反相。调节时可查看原图，Enter 应用，Ctrl + Enter 应用到副本，Esc 取消。滤镜菜单另有模糊、锐化、浮雕、马赛克、杂色等。</td></tr>
 <tr><td>恢复与记录</td><td><kbd>Ctrl + Z</kbd> 撤销，<kbd>Ctrl + Shift + Z</kbd> 重做。点击“历史”跳回某一步。最多保留 40 步，复杂工程会提前释放旧记录。恢复快照约每分钟写入本机。异常退出后从「文件 → 打开崩溃恢复副本」恢复，仍请及时手动保存。</td></tr>
 </table>

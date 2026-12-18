@@ -38,7 +38,16 @@ void header() {
         hit(MENU + i, z, Str(menus[i]) + L"菜单");
     }
     int q = W - 443;
-    int free = menuLeft(8) + 13;
+    int start = menuLeft(8) + 3, length = clamp(q - start - 18, 56, 139);
+    Box search{start, 10, length, 32};
+    rr(search, hover == COMMAND_SEARCH ? HOVER : SOFT, 8);
+    if (length >= 78)
+        icon(ZOOM, start + 16, 26, MUTED, 15);
+    label({start + (length >= 78 ? 30 : 0), 10, length >= 78 ? 38 : length, 32}, L"搜索", TXT, 1);
+    if (length >= 123)
+        label({search.right() - 62, 10, 56, 32}, L"Ctrl+F", MUTED, 1, smallFont);
+    hit(COMMAND_SEARCH, search, L"搜索工具、命令、预设    Ctrl+F / Ctrl+K");
+    int free = search.right() + 3;
     if (tabCount == 1 && q - free > 90) {
         int left = free, span = q - free - 8;
         Str name = origin.empty() ? L"未命名" : leaf(origin);
@@ -93,8 +102,8 @@ void workspaceStrip() {
         } else
             label(z, layoutLabels[i], col, 1, headFont);
         hit(WORK + i, z,
-            i == 0   ? L"标准工作区    F7"
-            : i == 1 ? L"修图工作区    F7"
+            i == 0   ? L"标准    图层、文字、选区与变换    F7"
+            : i == 1 ? L"修图    直方图、预设、明暗与修复    F7"
                      : L"专注画布    Tab");
     }
 }
@@ -104,11 +113,52 @@ void settingsBar() {
     rect({0, 101, W, 1}, EDGECLR);
     workspaceStrip();
     int end = W - 3 * (W >= 1140 ? 78 : 61) - 39;
+    if (xf.active) {
+        label({21, 53, 95, 48}, L"自由变换", ACC, 0, headFont);
+        label({116, 53, 132, 48}, num(rnd(xf.scale * 100)) + L"%    " +
+              num(rnd(xf.angle * 180 / PI)) + L"°", TXT);
+        chip(TRANS_RESET, {242, 61, 72, 32}, L"重置");
+        if (end > 710)
+            label({328, 53, end - 533, 48}, L"拖动角点缩放，圆点旋转", MUTED, 0, smallFont);
+        chip(TRANS_CANCEL, {end - 194, 61, 86, 32}, L"取消 Esc");
+        chip(TRANS_APPLY, {end - 99, 61, 99, 32}, L"应用 Enter", true);
+        return;
+    }
+    if (perspective.active) {
+        label({21, 53, 124, 48}, L"四角透视副本", ACC, 0, headFont);
+        chip(QUAD_NUM, {149, 61, 96, 32}, L"输入坐标");
+        chip(QUAD_RESET, {256, 61, 71, 32}, L"重置");
+        label({343, 53, end - 545, 48}, L"拖动四个角点", MUTED, 0, smallFont);
+        chip(QUAD_CANCEL, {end - 194, 61, 86, 32}, L"取消 Esc");
+        chip(QUAD_APPLY, {end - 99, 61, 99, 32}, L"应用 Enter", true);
+        return;
+    }
+    if (live.edit) {
+        auto s = selectedFont();
+        icon(TEXTTOOL, 30, 77, ACC, 21);
+        label({51, 53, 80, 48}, L"文字", TXT, 0, headFont);
+        chip(FONTNAME, {131, 61, 160, 32}, s.face);
+        chip(FONTSIZE, {303, 61, 87, 32}, num(s.size) + L" px");
+        chip(BOLD, {402, 61, 64, 32}, L"粗体", s.bold);
+        chip(TYPE_PICK, {478, 61, 95, 32}, L"吸管取色", live.picking);
+        chip(TYPE_APPLY, {end - 111, 61, 111, 32}, L"确认文字", true);
+        return;
+    }
+    if (refining) {
+        label({24,53,108,48},L"边缘优化",ACC,0,headFont);
+        chip(EDGE_UNDO,{133,61,97,32},L"撤回笔迹");
+        chip(EDGE_REDO,{239,61,97,32},L"重做笔迹");
+        label({352,53,end-354,48},L"Enter 生成蒙版    Esc 取消",MUTED,2,smallFont);
+        return;
+    }
     if (previewActive) {
         icon(IC_BALANCE, 32, 77, ACC, 21);
         label({56, 53, end - 385, 48}, Str(L"调整    /    ") + effectNames[adjustment], TXT, 0,
               headFont);
-        chip(COPYFX, {end - 312, 61, 124, 32}, L"应用到副本");
+        if (previewWhole || (adjustment == PHOTO_LOOK && doc.target().type))
+            label({end - 312, 61, 124, 32}, L"保留原层", ACC, 1);
+        else
+            chip(COPYFX, {end - 312, 61, 124, 32}, L"应用到副本");
         label({end - 180, 53, 180, 48}, L"Enter 应用    Esc 取消", MUTED, 2, smallFont);
         return;
     }
@@ -165,7 +215,7 @@ void settingsBar() {
             slider(SLIDE_POWER, strength, 105, L"绘制不透明度");
     }
     if (tool == MOVE) {
-        opt(TRANSFORM, L"数值变换", 90);
+        opt(NUM_TRANSFORM, L"数值变换", 90);
         if (doc.layer().img.obj && !doc.masking) {
             opt(REPLACEOBJ, L"替换内容", 88);
             opt(COPYRASTER, L"像素副本", 88);
@@ -182,7 +232,8 @@ void settingsBar() {
         txt(L"拖出手柄 · Ctrl 移点 · 回车闭合", 240);
     }
     if (tool == PICK)
-        txt(L"单击采样颜色    X 交换前景与背景", 355);
+        txt(doc.layer().img.type && !doc.masking ? L"单击修改当前文字颜色    Alt 只取前景色" :
+                                                 L"单击采样颜色    X 交换前景与背景", 360);
     if (tool == HAND || tool == ZOOM) {
         opt(FIT, L"适合窗口", 97);
         opt(ACTUAL, L"100%", 74);
@@ -190,7 +241,12 @@ void settingsBar() {
     if (tool >= RECTSEL && tool <= WAND) {
         opt(NONE, L"取消选择", 96);
         opt(INVERSE, L"反选", 68);
-        opt(CROPNOW, L"裁剪到选区", 106);
+        if (end - x > 326 || !doc.sel.active())
+            opt(CROPNOW, L"裁剪到选区", 106);
+        if (doc.sel.active())
+            txt(end - x > 215 ? L"Shift 加选   Alt 减选   两键取交集" : L"Shift 加选   Alt 减选", 223);
+        else if (tool == RECTSEL || tool == OVALSEL)
+            txt(L"Shift+M 切换选框", 154);
     }
     if (doc.masking && end - x > 75)
         label({x, 53, end - x, 48}, L"编辑蒙版", ACC, 2, headFont);
@@ -205,7 +261,7 @@ void toolRail() {
             rect({26, y - 9, 58, 1}, EDGECLR);
         int id = TOOL + i;
         Box z{18 + i % 2 * 38, y, 36, min(40, step - 2)};
-        bool on = i == tool;
+        bool on = i == (live.edit ? (live.picking ? PICK : TEXTTOOL) : tool);
         if (on || id == hover)
             rr(z, on ? ACC : HOVER, 9);
         icon(i, z.x + 18, z.y + z.h / 2, on ? ONACC : id == hover ? TXT : mix(MUTED, TXT, 174), 21);

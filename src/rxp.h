@@ -117,7 +117,7 @@ struct Archive {
             src = target;
         sources.push_back(src);
     }
-    void object(Grid& im, int w, int h) {
+    void object(Grid& im, int w, int h, bool looks, bool expanded) {
         Object o = im.obj ? *im.obj : Object{};
         master(o.source);
         bool assign = bool(o.assigned);
@@ -136,24 +136,37 @@ struct Archive {
         if (!writing)
             o.adjustments.resize(count);
         for (auto& tone : o.adjustments) {
-            field(tone.op, 0, CURVES);
+            field(tone.op, 0, looks ? PHOTO_LOOK : CURVES);
             field(tone.u, -255, 255);
             field(tone.v, -255, 255);
             field(tone.w, -255, 400);
             tone.validate();
+            check(expanded || tone.op != PHOTO_LOOK || tone.u < 8, L"工程预设与版本不符。");
         }
         if (!writing)
             im = preview(move(o), w, h);
     }
     void run(Doc& d) {
-        bool paragraphFields = false;
+        bool styled = false, rich = false, paragraphFields = false;
         bool layerFlags = false;
-        bool exposureFields = false, design = false;
+        bool exposureFields = false, design = false, looks = false, expanded = false;
         if (writing) {
             paragraphFields = any_of(d.layers.begin(), d.layers.end(), [](const Layer& layer) {
                 return layer.img.type && layer.img.type->paragraphWidth > 0;
             });
-            design = d.hasGroups() || d.hasStyles() || d.snapGuides || !d.path.empty() ||
+            for (const auto& layer : d.layers)
+                if (auto& obj = layer.img.obj)
+                    for (auto& step : obj->adjustments) {
+                        looks |= step.op == PHOTO_LOOK;
+                        expanded |= step.op == PHOTO_LOOK && step.u >= 8;
+                    }
+            styled = any_of(d.layers.begin(), d.layers.end(), [](const Layer& l) {
+                return l.img.type && l.img.type->styled();
+            });
+            rich = styled || any_of(d.layers.begin(), d.layers.end(), [](const Layer& l) {
+                return l.img.type && !l.img.type->inks.empty();
+            });
+            design = rich || looks || d.hasGroups() || d.hasStyles() || d.snapGuides || !d.path.empty() ||
                      !d.verticalGuides.empty() || !d.horizontalGuides.empty() ||
                      any_of(d.layers.begin(), d.layers.end(), [](const Layer& l) {
                          return l.img.type && (l.img.type->tracking || l.img.type->leading);
@@ -161,10 +174,15 @@ struct Archive {
             exposureFields = design || d.hasExposure();
             layerFlags = exposureFields || d.hasClipping();
             paragraphFields |= layerFlags;
-            f.tag(design ? "RXP6" : exposureFields ? "RXP5" : layerFlags ? "RXP4" : paragraphFields ? "RXP3" : "RXP2");
+            f.tag(styled ? "RXPA" : rich ? "RXP9" : expanded ? "RXP8" : looks ? "RXP7" : design ? "RXP6" : exposureFields ? "RXP5" :
+                  layerFlags ? "RXP4" : paragraphFields ? "RXP3" : "RXP2");
         } else {
             auto signature = f.str(4);
-            design = signature == "RXP6";
+            styled = signature == "RXPA";
+            rich = styled || signature == "RXP9";
+            expanded = rich || signature == "RXP8";
+            looks = expanded || signature == "RXP7";
+            design = looks || signature == "RXP6";
             exposureFields = design || signature == "RXP5";
             layerFlags = exposureFields || signature == "RXP4";
             paragraphFields = layerFlags || signature == "RXP3";
@@ -242,7 +260,7 @@ struct Archive {
                 bool obj = bool(l.img.obj);
                 flag(obj);
                 if (obj)
-                    object(l.img, d.w, d.h);
+                    object(l.img, d.w, d.h, looks, expanded);
                 else {
                     grid(l.img, d.w, d.h);
                     bool type = bool(l.img.type);
@@ -264,6 +282,35 @@ struct Archive {
                         if (design) {
                             field(spec.tracking, 0, 300);
                             field(spec.leading, 0, 1500);
+                        }
+                        if (rich) {
+                            int n = int(spec.inks.size());
+                            field(n, 0, int(spec.content.size()));
+                            check(!n || (n == int(spec.content.size()) && (styled || spec.pointText())),
+                                  L"局部字色记录不完整。");
+                            if (!writing)
+                                spec.inks.resize(n);
+                            if (n)
+                                bytes(spec.inks.data(), 4*n);
+                        }
+                        if (styled) {
+                            auto runs = spec.runs();
+                            int count = int(runs.size()), left = int(spec.content.size());
+                            field(count,0,left);
+                            if (!writing)
+                                runs.resize(count);
+                            for (auto& run : runs) {
+                                auto& font = run.second;
+                                field(run.first,1,left);
+                                text(font.face);
+                                check(!font.face.empty() && font.face.size()<LF_FACESIZE,L"局部字体名无效。");
+                                field(font.size,1,1500);
+                                flag(font.bold);
+                                if (!writing)
+                                    spec.letters.insert(spec.letters.end(),run.first,font);
+                                left -= run.first;
+                            }
+                            check((!count || !left) && spec.validRuns(), L"局部排版记录无效。");
                         }
                         if (!writing)
                             l.img.type = make_shared<TypeSpec>(move(spec));

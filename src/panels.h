@@ -38,48 +38,22 @@ struct Histogram {
 } histogram;
 int inspector() {
     int x = side + 16, w = W - side - 44, y = view.y + 12;
-    bool photo = workspace == 1;
-    int ht = photo ? clamp(H / 10, 62, 108) : clamp(H / 6, 96, 165);
-    int height = folded ? 46 : photo ? ht + 146 : ht + 94;
+    bool photo = dockPanel == 1;
+    auto obj = doc.masking ? nullptr : doc.layer().img.obj;
+    int space = max(148, H - view.y - 329);
+    int ht = min(space - 94, clamp(H / 6, 96, 165));
+    int height = folded ? 46 : !dockPanel ? min(164, space)
+        : photo ? min(space, clamp(H / 9, 62, 118) + 159) : ht + 94;
     plate({side, y, W - side - 12, height});
-    if (auto obj = doc.layer().img.obj; obj && !doc.masking) {
-        svRect = {};
-        hueRect = {};
-        auto source = obj->source;
-        label({x, y + 1, w - 32, 44}, source->raw ? L"RAW   /   智能显影" : L"智能对象", TXT, 0,
-              headFont);
-        btn(COLLAPSE, {x + w - 18, y + 9, 26, 28}, folded ? IC_DOWN : IC_UP, L"折叠智能对象属性", false,
-            15);
-        if (folded)
-            return y + height + 12;
-        auto profile = obj->input();
-        auto ev = obj->grade.ev;
-        wchar_t exposure[40]{};
-        swprintf_s(exposure, L"%+.2f EV", ev * .01);
-        label({x, y + 38, w, 24},
-              num(source->w) + L" × " + num(source->h) + L"   /   " +
-                  (profile->cmyk ? L"CMYK " : L"RGB ") + num(source->bits) +
-                  (source->bits == 32 ? L"F" : L""),
-              MUTED, 0, smallFont);
-        label({x, y + 60, w, 23}, profile->name, ACC, 0, smallFont);
-        hit(OBJINFO, {x, y + 38, w, 46}, L"查看源文件、合成与屏幕 ICC");
-        int third = (w - 12) / 3, half = (w - 6) / 2;
-        chip(EXDOWN, {x, y + 91, third, 29}, L"− 0.25");
-        chip(GRADEOBJ, {x + third + 6, y + 91, w - 2 * third - 12, 29}, exposure, true);
-        chip(EXUP, {x + w - third, y + 91, third, 29}, L"+ 0.25");
-        if (height >= 236)
-            histogram.draw({x, y + 130, w, height - 187});
-        chip(profile->cmyk ? INKS : GRADEOBJ, {x, y + height - 47, half, 32},
-             profile->cmyk ? L"分色调整" : L"显影参数", true);
-        chip(MASTEROUT, {x + half + 6, y + height - 47, half, 32}, L"导出母版");
-        return y + height + 12;
-    }
-    label({x, y + 1, photo ? w - 36 : 74, 44}, photo ? L"亮度直方图" : L"颜色", TXT, 0, headFont);
-    if (!photo) {
-        rr({x + w - 134, y + 13, 21, 21}, RAIL, 6);
-        rr({x + w - 133, y + 14, 19, 19}, fg, 5);
-        hit(COLOR, {x + w - 135, y + 10, 24, 27}, L"前景色");
-        chip(HEXCOLOR, {x + w - 105, y + 9, 82, 28}, hex(fg));
+    const wchar_t* tabs[] = {L"设计", L"修图", L"颜色"};
+    for (int i = 0; i < 3; ++i) {
+        int k = (w - 24) / 3;
+        Box z{x + i * k, y + 8, k - 4, 30};
+        bool selected = dockPanel == i;
+        if (selected || hover == DOCK_DESIGN + i)
+            rr(z, selected ? TINT : SOFT, 7);
+        label(z, tabs[i], selected ? ACC : MUTED, 1, headFont);
+        hit(DOCK_DESIGN + i, z, Str(tabs[i]) + L"面板    保持当前工作区");
     }
     btn(COLLAPSE, {x + w - 18, y + 9, 26, 28}, folded ? IC_DOWN : IC_UP,
         folded ? L"展开面板" : L"收起，给图层留出更多空间", false, 15);
@@ -87,20 +61,61 @@ int inspector() {
     hueRect = {};
     if (folded)
         return y + height + 12;
+    int third = (w + 6) / 3, half = (w + 6) / 2;
+    auto cell = [&](int i, int row, int cols = 3) {
+        int k = cols == 3 ? third : half;
+        return Box{x + i * k, y + height - 77 + row * 35,
+                   i + 1 == cols ? w - i * k : k - 6, 29};
+    };
+    bool canRefine = doc.sel.active() && doc.layer().shown() && !doc.layer().mask.w &&
+                     !doc.layer().locked && !doc.layer().adjustsExposure();
     if (photo) {
-        histogram.draw({x, y + 46, w, ht});
-        int ids[] = {LIGHT, LEVEL, CURVES, HSL, BALANCE, GREY};
-        int symbols[] = {IC_LIGHT, IC_LEVEL, IC_CURVE, IC_PALETTE, IC_BALANCE, IC_BW};
-        const wchar_t* names[] = {L"明暗", L"色阶", L"曲线", L"色相", L"平衡", L"黑白"};
-        for (int i = 0; i < 6; i++) {
-            int col = i % 3, k = (w + 6) / 3;
-            Box z{x + col * k, y + 58 + ht + i / 3 * 38, k - 6, 32};
-            int id = EFFECT + ids[i];
-            rr(z, hover == id ? TINT : SOFT, 7);
-            icon(symbols[i], z.x + z.w / 2 - 18, z.y + 16, ACC, 17);
-            label({z.x + z.w / 2 - 3, z.y, 39, z.h}, names[i], TXT, 0, smallFont);
-            hit(id, z, effectNames[ids[i]]);
+        int graph = height - 163;
+        if (graph >= 26)
+            histogram.draw({x, y + 46, w, graph});
+        chip(EFFECT + PHOTO_LOOK, cell(0, -1, 2), L"照片预设", true);
+        chip(canRefine ? EDGE_MASK : obj ? COPYRASTER : TOOL + HEAL, cell(1, -1, 2),
+             canRefine ? L"边缘优化" : obj ? L"像素副本" : L"修复画笔");
+        if (obj) {
+            wchar_t exposure[40]{};
+            swprintf_s(exposure, L"%+.2f EV", obj->grade.ev * .01);
+            chip(EXDOWN, cell(0, 0), L"− 0.25");
+            chip(GRADEOBJ, cell(1, 0), exposure);
+            chip(EXUP, cell(2, 0), L"+ 0.25");
+            chip(OBJINFO, cell(0, 1), L"源信息");
+            chip(obj->input()->cmyk ? INKS : GRADEOBJ, cell(1, 1),
+                 obj->input()->cmyk ? L"分色" : L"显影");
+            chip(MASTEROUT, cell(2, 1), L"母版");
+        } else {
+            int ids[] = {LIGHT, LEVEL, CURVES, HSL, BALANCE, GREY};
+            const wchar_t* names[] = {L"明暗", L"色阶", L"曲线", L"色相", L"平衡", L"黑白"};
+            for (int i = 0; i < 6; i++)
+                chip(EFFECT + ids[i], cell(i % 3, i / 3), names[i]);
         }
+        return y + height + 12;
+    }
+    if (!dockPanel) {
+        int top = y + (height - 77 - 30 + 42) / 2;
+        rr({x, top + 4, 21, 21}, RAIL, 6);
+        rr({x + 1, top + 5, 19, 19}, fg, 5);
+        hit(COLOR, {x, top, 25, 29}, L"前景色");
+        chip(HEXCOLOR, {x + 28, top, 82, 29}, hex(fg));
+        chip(TRANSFORM, {x + 116, top, w - 116, 29}, L"自由变换", true);
+        if (obj) {
+            chip(REPLACEOBJ, cell(0, 0), L"替换");
+            chip(GRADEOBJ, cell(1, 0), L"显影");
+            chip(OBJINFO, cell(2, 0), L"源信息");
+        } else {
+            chip(doc.layer().img.type ? EDITTYPE : TOOL + TEXTTOOL, cell(0, 0),
+                 doc.layer().img.type ? L"编辑文字" : L"文字");
+            chip(TOOL + WAND, cell(1, 0), L"魔棒");
+            chip(doc.sel.active() ? REFINE_SELECTION : COLOR_RANGE, cell(2, 0),
+                 doc.sel.active() ? L"调整选区" : L"色彩范围");
+        }
+        chip(MAKE_GROUP, cell(0, 1), L"编组");
+        chip(ALIGN_LAYERS, cell(1, 1), L"对齐");
+        chip(canRefine ? EDGE_MASK : obj ? COPYRASTER : COLOR_OVERLAY, cell(2, 1),
+             canRefine ? L"边缘优化" : obj ? L"像素副本" : L"颜色叠加");
         return y + height + 12;
     }
     svRect = {x, y + 46, w - 28, ht};
@@ -150,6 +165,10 @@ int inspector() {
 void dock() {
     if (hideUI)
         return;
+    if (live.edit) {
+        textPanel();
+        return;
+    }
     if (previewActive) {
         plate({side, view.y + 12, W - side - 12, H - view.y - 60});
         adjustmentPanel();
@@ -304,14 +323,22 @@ void status() {
     if (s.empty() && studio::proofRaster.current())
         s = L"母版预览    ·    F8 返回编辑预览";
     if (s.empty()) {
-        if (tool == STAMP || tool == HEAL)
+        if (perspective.active)
+            s = L"拖动角点    Enter 确认    Esc 取消";
+        else if (live.edit)
+            s = live.picking ? L"点画布取色，Esc 退出吸管" : L"Ctrl+Enter 确认    Esc 取消";
+        else if (refining)
+            s = L"Alt 反向涂抹    Ctrl+Z 撤回笔迹";
+        else if (previewQueue.active)
+            s = L"正在细化预览    ·    可继续调整";
+        else if (previewActive)
+            s = L"Enter 应用    Esc 取消    \\ 对照原图";
+        else if (tool == STAMP || tool == HEAL)
             s = tool == STAMP ? L"Alt + 单击设置仿制源，再拖动画笔" : L"Alt + 单击设置修复源，再涂抹目标";
         else if (tool == CROP)
             s = L"拖出范围后按 Enter 应用裁剪";
         else if (tool == TEXTTOOL)
             s = L"单击画布放置文字";
-        else if (previewActive)
-            s = L"Enter 应用    Esc 取消";
         else if (hideUI)
             s = L"按 Tab 恢复面板";
         else

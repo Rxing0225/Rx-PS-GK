@@ -1,6 +1,7 @@
 #requires -Version 7.4
 param([Parameter(Mandatory)][string]$dir,[Parameter(Mandatory)][string]$fixtureRoot,[string]$paragraphFixture,
-      [string]$clippingFixture,[string]$exposureFixture,[string]$externalClipFixture,[string]$designFixture,[string]$groupFixture)
+      [string]$clippingFixture,[string]$exposureFixture,[string]$externalClipFixture,[string]$designFixture,[string]$groupFixture,
+      [string]$lookFixture,[string]$textFixture,[string]$expandedFixture,[string]$mixedFixture,[string]$styledFixture)
 $ErrorActionPreference='Stop'
 $exe=Join-Path $dir '图像编辑器.exe'
 $profileDirectory=(New-Item -ItemType Directory -Path (Join-Path $dir ("test-profile-" + [Guid]::NewGuid().ToString("N")))).FullName
@@ -61,6 +62,21 @@ if ($designFixture){
 }
 if ($groupFixture){
     $cases += ,@('PSD group',(Resolve-Path -LiteralPath $groupFixture).Path,(Split-Path -Leaf $groupFixture))
+}
+if ($lookFixture){
+    $cases += ,@('RXP7',(Resolve-Path -LiteralPath $lookFixture).Path,(Split-Path -Leaf $lookFixture))
+}
+if ($textFixture){
+    $cases += ,@('Live text',(Resolve-Path -LiteralPath $textFixture).Path,(Split-Path -Leaf $textFixture))
+}
+if ($expandedFixture){
+    $cases += ,@('RXP8',(Resolve-Path -LiteralPath $expandedFixture).Path,(Split-Path -Leaf $expandedFixture))
+}
+if ($mixedFixture){
+    $cases += ,@('RXP9',(Resolve-Path -LiteralPath $mixedFixture).Path,(Split-Path -Leaf $mixedFixture))
+}
+if ($styledFixture){
+    $cases += ,@('RXP10',(Resolve-Path -LiteralPath $styledFixture).Path,(Split-Path -Leaf $styledFixture))
 }
 foreach($case in $cases){
     $kind,$inputPath,$expected=$case

@@ -21,7 +21,7 @@ void selectColorRange(P target, int tolerance) {
     }
     check(right >= left, L"找不到匹配颜色，原选区已保留。");
     next.bounds = between(left, top, right, bottom);
-    doc.sel = move(next);
+    setSelection(move(next), L"颜色范围");
 }
 // Sum the selected pixels in a square with zero coverage outside the canvas.
 template <class Visit> void visitSelectionNeighborhood(int radius, Visit visit) {
@@ -30,35 +30,31 @@ template <class Visit> void visitSelectionNeighborhood(int radius, Visit visit) 
     auto bounds = doc.sel.bounds;
     auto area = Box{bounds.x - radius, bounds.y - radius, bounds.w + 2 * radius,
                     bounds.h + 2 * radius}.cut(doc.area());
-    // Store horizontal sums in tiled memory before the vertical pass.
-    Grid horizontal(area.w, bounds.h);
-    for (int y = bounds.y; y < bounds.bottom(); ++y) {
-        int sum = 0;
-        auto selected = [&](int x) { return int(doc.sel.has(x, y)); };
-        for (int x = area.x - radius; x <= area.x + radius; ++x)
-            sum += selected(x);
-        for (int x = area.x; x < area.right(); ++x) {
-            if (sum)
-                horizontal.put(x - area.x, y - bounds.y, P(sum));
-            sum += selected(x + radius + 1) - selected(x - radius);
-        }
-    }
+    // Horizontal counts fit in a byte. Keep only the active window of rows.
+    int n = radius * 2 + 1;
+    vector<unsigned char> ring(size_t(area.w) * n);
     vector<int> sums(area.w);
-    vector<P> row(area.w);
-    auto addRow = [&](int y, int sign) {
-        if (y < bounds.y || y >= bounds.bottom())
-            return;
-        horizontal.row(y - bounds.y, row.data());
-        for (int x = 0; x < area.w; ++x)
-            sums[x] += int(row[x]) * sign;
+    auto append = [&](int y) {
+        auto row = ring.data() + size_t((y + n) % n) * area.w;
+        int count = 0;
+        const bool valid = y >= bounds.y && y < bounds.bottom();
+        if (valid)
+            for (int x = area.x - radius; x <= area.x + radius; ++x)
+                count += doc.sel.has(x, y);
+        for (int k = 0; k < area.w; ++k) {
+            sums[k] += count - row[k];
+            row[k] = static_cast<unsigned char>(count);
+            if (valid)
+                count += int(doc.sel.has(area.x + k + radius + 1, y)) -
+                         int(doc.sel.has(area.x + k - radius, y));
+        }
     };
-    for (int y = area.y - radius; y <= area.y + radius; ++y)
-        addRow(y, 1);
+    for (int y = area.y - radius; y < area.y + radius; ++y)
+        append(y);
     for (int y = area.y; y < area.bottom(); ++y) {
+        append(y + radius);
         for (int x = 0; x < area.w; ++x)
             visit(area.x + x, y, sums[x]);
-        addRow(y + radius + 1, 1);
-        addRow(y - radius, -1);
     }
 }
 void refineSelection(int radius, bool contract) {
@@ -77,20 +73,47 @@ void refineSelection(int radius, bool contract) {
     });
     check(right >= left, L"收缩后选区为空。已保留原选区，请减小收缩像素数。");
     next.bounds = between(left, top, right, bottom);
-    doc.sel = move(next);
+    setSelection(move(next), contract ? L"收缩选区" : L"扩张选区");
 }
-void featherSelectionToMask(int radius) {
+// Only sample the transition band. Nearby pixels with a similar RGBA value
+// vote for membership, so a strand across a high-contrast edge stays sharp.
+int edgeCoverage(int x, int y, int radius, int selected, int total) {
+    if (!selected || selected == total)
+        return selected ? 255 : 0;
+    const auto& image = doc.layer().img;
+    auto center = image.get(x,y);
+    double inside = 0, weights = 0;
+    int step = max(1, (radius + 2) / 3);
+    for (int dy = -(radius / step)*step; dy <= radius; dy += step)
+        for (int dx = -(radius / step)*step; dx <= radius; dx += step) {
+            int u = x + dx, v = y + dy;
+            if (!doc.area().inside(u,v))
+                continue;
+            auto p = image.get(u,v);
+            int dr = r(p)-r(center), dg = g(p)-g(center), db = b(p)-b(center), da = a(p)-a(center);
+            double weight = 1. / (1. + (dr*dr + dg*dg + db*db + da*da) / 2400.);
+            weight *= weight;
+            weights += weight;
+            if (doc.sel.has(u,v))
+                inside += weight;
+        }
+    return rnd(255 * inside / weights);
+}
+void featherSelectionToMask(int radius, bool edges = false) {
     doc.editable(true);
     check(!doc.layer().mask.w, L"请选择没有蒙版的图层。");
+    if (edges)
+        check(!doc.layer().adjustsExposure() && radius <= 12, L"边缘优化需要图像图层，半径 1 至 12 像素。");
     Grid mask(doc.w, doc.h, gray(0));
     const int diameter = radius * 2 + 1;
     const int windowSize = diameter * diameter;
     visitSelectionNeighborhood(radius, [&](int x, int y, int selected) {
-        int value = (selected * 255 + windowSize / 2) / windowSize;
+        int value = edges ? edgeCoverage(x, y, radius, selected, windowSize)
+                          : (selected * 255 + windowSize / 2) / windowSize;
         if (value)
             mask.put(x, y, gray(value));
     });
-    beginEdit(L"选区羽化为蒙版");
+    beginEdit(edges ? L"边缘优化为蒙版" : L"选区羽化为蒙版");
     doc.layer().mask = move(mask);
     doc.masking = true;
     doc.sel = {};

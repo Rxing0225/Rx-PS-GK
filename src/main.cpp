@@ -55,6 +55,10 @@ void errors(Str msg) {
         return;
     reporting = true;
     try {
+        if (live.edit) {
+            color(live.oldColor);
+            destroyTextField();
+        }
         abortDrag();
     } catch (...) {
     }
@@ -64,6 +68,40 @@ void errors(Str msg) {
 LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     try {
         switch (m) {
+        case searchMessage:
+            if (finder.edit) {
+                if (w == VK_ESCAPE)
+                    finder.close();
+                else if (w == VK_RETURN)
+                    finder.run();
+                else
+                    finder.step(w == VK_UP ? -1 : w == VK_DOWN ? 1 : w == VK_PRIOR ? -7 : 7);
+            }
+            return 0;
+        case WM_CTLCOLOREDIT:
+            if (l && (HWND(l) == live.edit || HWND(l) == finder.edit)) {
+                auto canvas = HDC(w);
+                SetTextColor(canvas, ref(TXT));
+                SetBkColor(canvas, ref(SOFT));
+                SetDCBrushColor(canvas, ref(SOFT));
+                return LRESULT(GetStockObject(DC_BRUSH));
+            }
+            break;
+        case WM_COMMAND:
+            if (finder.edit && HWND(l) == finder.edit && HIWORD(w) == EN_CHANGE) {
+                finder.query();
+                return 0;
+            }
+            if (live.edit) {
+                if (HWND(l) == live.edit && HIWORD(w) == EN_CHANGE)
+                    textChanged();
+                if (!l && (w == TYPE_APPLY || w == TYPE_CANCEL))
+                    finishText(w == TYPE_APPLY);
+                else if (!l && (w == BOLD || w == UNDO || w == REDO))
+                    textCommand(int(w));
+                return 0;
+            }
+            break;
         case WM_MEASUREITEM: {
             auto p = (MEASUREITEMSTRUCT*)l;
             if (w == 0 && p && p->CtlType == ODT_MENU && p->itemData) {
@@ -114,6 +152,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_SIZE:
             if (ready && w != SIZE_MINIMIZED) {
                 layout();
+                finder.place();
+                positionTextField();
                 fit();
                 refresh();
             }
@@ -126,6 +166,8 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                          SWP_NOACTIVATE | SWP_NOZORDER);
             if (ready) {
                 layout();
+                finder.place();
+                positionTextField();
                 fit();
                 refresh();
             }
@@ -152,16 +194,25 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_SETCURSOR:
+            if (finder.edit && LOWORD(l) == HTCLIENT) {
+                SetCursor(LoadCursor(nullptr, finder.rowAt(mx, my) < 0 ? IDC_ARROW : IDC_HAND));
+                return TRUE;
+            }
             if (ready && LOWORD(l) == HTCLIENT) {
                 LPCWSTR cur = IDC_ARROW;
                 if (view.inside(mx, my))
-                    cur = (holdingSpace || tool == HAND) ? IDC_HAND
+                    cur = live.edit ? (live.picking || down(VK_MENU) ? IDC_CROSS : IDC_IBEAM)
+                          : (holdingSpace || tool == HAND) ? IDC_HAND
                           : tool == MOVE                 ? IDC_SIZEALL
                           : tool == TEXTTOOL             ? IDC_IBEAM
                                                          : IDC_CROSS;
                 else if (hover)
                     cur = IDC_HAND;
-                if (!drag && view.inside(mx, my)) {
+                if (refining && view.inside(mx,my))
+                    cur = holdingSpace ? IDC_HAND : IDC_CROSS;
+                else if (perspective.active && view.inside(mx, my))
+                    cur = holdingSpace ? IDC_HAND : perspective.handle() >= 0 ? IDC_SIZEALL : IDC_ARROW;
+                else if (!drag && view.inside(mx, my)) {
                     int node = xf.hoverNode();
                     if (node)
                         cur = node == 6 ? IDC_HAND : node % 2 ? IDC_SIZENWSE : IDC_SIZENESW;
@@ -171,6 +222,11 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             break;
         case WM_TIMER:
+            if (w == PreviewQueue::timer) {
+                if (ready)
+                    previewQueue.tick();
+                return 0;
+            }
             if (ready && w == recovery::timer) {
                 try {
                     if (recoveryTick())
@@ -197,12 +253,18 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
-            SetFocus(h);
+            if (finder.edit) {
+                pointer(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+                finder.click(mx, my);
+                return 0;
+            }
+            if (!live.edit)
+                SetFocus(h);
             pointer(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             mouseStart(m == WM_MBUTTONDOWN);
             return 0;
         case WM_LBUTTONDBLCLK: {
-            if (previewActive)
+            if (finder.edit || previewActive || live.edit || perspective.active || xf.active)
                 return 0;
             pointer(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             int id = testHit(mx, my);
@@ -220,6 +282,13 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_MOUSEMOVE:
+            if (finder.edit) {
+                pointer(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+                int row = finder.rowAt(mx, my);
+                if (row >= 0 && row != finder.index)
+                    finder.step(row - finder.index);
+                return 0;
+            }
             if (ready) {
                 TRACKMOUSEEVENT tr{sizeof(tr), TME_LEAVE, h, 0};
                 TrackMouseEvent(&tr);
@@ -236,11 +305,17 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_RBUTTONUP: {
+            if (finder.edit) {
+                finder.close();
+                return 0;
+            }
+            if (live.edit)
+                return 0;
             if (drag) {
                 abortDrag();
                 return 0;
             }
-            if (previewActive)
+            if (previewActive || perspective.active || xf.active)
                 return 0;
             pointer(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             int id = testHit(mx, my);
@@ -261,6 +336,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mouseEnd(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             return 0;
         case WM_CAPTURECHANGED:
+            live.anchor = -1;
             if (drag)
                 abortDrag();
             return 0;
@@ -271,7 +347,13 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             ScreenToClient(h, &pt);
             pointer(pt.x, pt.y);
             int z = GET_WHEEL_DELTA_WPARAM(w);
-            if (!hideUI && rowsRect.inside(mx, my)) {
+            if (finder.edit) {
+                finder.step(z < 0 ? 1 : -1);
+                return 0;
+            }
+            if (previewActive && adjustment == PHOTO_LOOK && mx >= side && my >= view.y && z) {
+                setParam(0, studio::lookStep(params[0].value, z < 0 ? 1 : -1));
+            } else if (!hideUI && !live.edit && !previewActive && rowsRect.inside(mx, my)) {
                 scrollY += z < 0 ? 1 : -1;
                 refresh();
             } else if (view.inside(mx, my))
@@ -279,6 +361,10 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_KEYDOWN:
+            if (finder.edit) {
+                searchKey(int(w), down(VK_CONTROL));
+                return 0;
+            }
             keypress(int(w));
             return 0;
         case WM_SYSKEYDOWN:
@@ -310,7 +396,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 HDROP handle;
                 ~DropRelease() { DragFinish(handle); }
             } release{drop};
-            if (drag || previewActive)
+            if (finder.edit || drag || previewActive || live.edit || perspective.active || xf.active)
                 return 0;
             bool asLayer = down(VK_SHIFT);
             auto count = min(DragQueryFileW(drop, 0xffffffff, nullptr, 0), asLayer ? 1u : unsigned(tabLimit));
@@ -329,8 +415,24 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_CLOSE:
+            if (finder.edit) {
+                finder.close();
+                return 0;
+            }
+            if (live.edit) {
+                finishText(true);
+                return 0;
+            }
             if (drag)
                 abortDrag();
+            if (xf.active) {
+                command(TRANS_CANCEL);
+                return 0;
+            }
+            if (perspective.active) {
+                command(QUAD_CANCEL);
+                return 0;
+            }
             if (previewActive) {
                 command(CANCELFX);
                 return 0;
@@ -339,6 +441,7 @@ LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 DestroyWindow(h);
             return 0;
         case WM_DESTROY:
+            cancelLookWork();
             ready = false;
             KillTimer(h, 1);
             KillTimer(h, 2);
@@ -394,7 +497,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
         dpi = min({dpi, sw / 955., sh / 668.});
         updateFonts();
         int width = min(S(1470), sw - S(28)), height = min(S(950), sh - S(25));
-        win = CreateWindowExW(WS_EX_ACCEPTFILES, L"OfflineImageWindow", L"分层示例", WS_OVERLAPPEDWINDOW,
+        win = CreateWindowExW(WS_EX_ACCEPTFILES, L"OfflineImageWindow", L"分层示例", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                               desk.left + (sw - width) / 2, desk.top + (sh - height) / 2, width, height,
                               0, 0, module, nullptr);
         check(win != nullptr, L"无法创建窗口。");
@@ -452,6 +555,12 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, LPWSTR, int show) {
 #endif
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (msg.hwnd == finder.edit && msg.message == WM_KEYDOWN && searchKey(int(msg.wParam), down(VK_CONTROL)))
+                continue;
+            if (msg.hwnd == live.edit && msg.message == WM_KEYDOWN && textKey(int(msg.wParam), down(VK_CONTROL)))
+                continue;
+            if (msg.hwnd == live.edit && (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP))
+                refresh();
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

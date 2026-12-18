@@ -31,6 +31,7 @@ bool originalDocument(const Str& path) {
 bool protectedExport(const Str& path) {
     return originalDocument(path) || sameDocument(path, project);
 }
+#include "preflight.h"
 #include "studio_ui.h"
 void writeWithBackup(const Str& path, const FileRevision& revision, FileRevision* written = nullptr) {
     check(revision.state != FileRevision::Unavailable, L"无法读取目标信息，请选择其他工程文件名。");
@@ -312,6 +313,8 @@ void openPath(Str path, bool asLayer = false, bool asObject = false) {
                                   L"\n嵌入 ICC · " + (psdReport.hasICC ? L"有" : L"未读到") +
                                   L"\n读取方式 · " + (psdReport.fallback ? L"合成预览" : L"可读像素图层") +
                                   L"\n已解码 ZIP 通道 · " + num(psdReport.zipChannels);
+            auto loaded = inspectExport().summary;
+            compatibilityReport += L"\n\n实际载入    " + loaded.substr(0, loaded.find(L"\n\n"));
             if (psdReport.groupMarkers || psdReport.clipLayers)
                 compatibilityReport += L"\n检测到的组标记 · " + num(psdReport.groupMarkers) +
                                        L"\n检测到的剪贴图层 · " + num(psdReport.clipLayers);
@@ -413,9 +416,13 @@ void switchLayout(int index, bool persist = true) {
     bool fitView = abs(fitZoom - zoom) < .00001 &&
                    abs(ox - (prev.x + (prev.w - rnd(doc.w * zoom)) / 2)) < 2 &&
                    abs(oy - (prev.y + (prev.h - rnd(doc.h * zoom)) / 2)) < 2;
+    dockFold[dockMode()] = folded;
     workspace = index;
     if (index != 2)
         prevWorkspace = index;
+    dockPanel = dockMode();
+    folded = dockFold[dockPanel];
+    visibleRows = 0;
     hideUI = index == 2;
     layout();
     if (fitView)
@@ -426,7 +433,8 @@ void switchLayout(int index, bool persist = true) {
     }
     if (persist)
         preferences(true);
-    focusLayer();
+    if (!historyTab)
+        scrollY = max(0, int(doc.layers.size()) - 1 - doc.cur);
     refresh();
 }
 P parseRGB(Str s) {
@@ -436,40 +444,11 @@ P parseRGB(Str s) {
           L"请输入六位十六进制色值。");
     return P(wcstoul(s.c_str(), nullptr, 16)) | 0xff000000;
 }
-void editTypeDialog(int x, int y, bool replace) {
-    TypeSpec spec{L"", typeface, x, y, fontSize, bold, alpha(fg, opacity())};
-    if (replace) {
-        doc.editable();
-        check(doc.layer().img.type != nullptr, L"请选择带有 T 标识的文字图层。");
-        spec = *doc.layer().img.type;
-    }
-    vector<Field> f{
-        {L"文字内容", spec.content},    {L"字体", spec.face},
-        {L"字号 (px)", num(spec.size)}, {L"样式", spec.bold ? L"1" : L"0", {L"常规", L"粗体"}},
-        {L"颜色", hex(spec.ink)},       {L"文字不透明度 (%)", num(rnd(a(spec.ink) / 2.55))},
-        {L"横坐标 X", num(spec.x)},     {L"纵坐标 Y", num(spec.y)}};
-    if (!form(replace ? L"编辑文字" : L"添加文字", f,
-              L"用 \\n 换行。PSD 会保留完整原文，双击 T 缩略图可修改。"))
-        return;
-    spec.content = f[0].value;
-    spec.face = f[1].value;
-    spec.size = number(f[2].value, 1, 1500);
-    spec.bold = f[3].value == L"1";
-    int strength = number(f[5].value, 0, 100);
-    int op = strength == rnd(a(spec.ink) / 2.55) ? a(spec.ink) : rnd(strength * 2.55);
-    spec.ink = alpha(parseRGB(f[4].value), op);
-    spec.x = number(f[6].value, -65536, 65536);
-    spec.y = number(f[7].value, -65536, 65536);
-    setType(spec, replace);
-    typeface = spec.face;
-    fontSize = spec.size;
-    bold = spec.bold;
-    historyTab = false;
-    notice(L"文字可再次编辑。直接绘画、滤镜或缩放会转为像素层。");
-}
+void setTool(int i);
+#include "live_text.h"
 void doEffect(int id) {
     if (id == LIGHT || id == LEVEL || id == HSL || id == BALANCE || id == CURVES || id == THRESH ||
-        id == POSTER) {
+        id == POSTER || id == PHOTO_LOOK) {
         if (hideUI)
             switchLayout(prevWorkspace, false);
         startPreview(id);
@@ -503,6 +482,29 @@ void setTool(int i) {
         notice(L"按住 Alt 单击设置仿制源，再拖动画笔");
 }
 void command(int id);
+struct QuickChoice { int id; const wchar_t* name; };
+const QuickChoice keyChoices[] = {
+    {0, L"未分配"}, {TRANSFORM, L"自由变换"}, {NUM_TRANSFORM, L"数值变换"},
+    {ALIGN_LAYERS, L"图层对齐"}, {MAKE_GROUP, L"编组"}, {MASK, L"添加蒙版"},
+    {TOOL + WAND, L"魔棒"}, {TOOL + PEN_TOOL, L"钢笔"}, {TOOL + TEXTTOOL, L"文字"},
+    {TOOL + HEAL, L"修复画笔"}, {EFFECT + CURVES, L"曲线"}, {EFFECT + HSL, L"色相与饱和度"},
+    {EFFECT + PHOTO_LOOK, L"照片预设"}, {SAVED_LOOK, L"收藏的调色"}, {REPEAT_LOOK, L"上次调色"},
+    {PREFLIGHT, L"导出检查"}, {MASTEROUT, L"导出母版"}, {DOCK_DESIGN, L"设计面板"},
+    {DOCK_PHOTO, L"修图面板"}, {DOCK_COLOR, L"颜色面板"}, {WORK, L"标准模式"}, {WORK+1, L"修图模式"}
+};
+void configureKeys() {
+    vector<Str> options;
+    for (auto& entry : keyChoices)
+        options.emplace_back(entry.name);
+    vector<Field> fields;
+    for (int i = 0; i < int(quickKeys.size()); ++i)
+        fields.push_back({L"Ctrl + Alt + " + num(i+1), num(quickKeys[i] < int(options.size()) ? quickKeys[i] : 0), options});
+    if (form(L"自定义快捷键", fields, L"两个工作区共用，原有快捷键继续有效。")) {
+        for (size_t i = 0; i < quickKeys.size(); ++i)
+            quickKeys[i] = number(fields[i].value, 0, int(options.size()) - 1);
+        localOptions(true);
+    }
+}
 template<class Item> void menuItems(int index, Item item) {
     auto sep = [&]() { item(0, L"", false); };
     switch (index) {
@@ -524,6 +526,7 @@ template<class Item> void menuItems(int index, Item item) {
         item(PRESERVE, L"保存 RXP 工程副本…");
         item(SAVE_TEMPLATE, L"保存为工作流模板…");
         item(PSD_STRUCTURE, L"导出 PSD 组与剪贴结构…", doc.hasGroups() || doc.hasClipping());
+        item(PREFLIGHT, L"导出检查…");
         item(PSDEXPORT, L"导出 PSD 像素副本…");
         item(MASTEROUT, L"导出母版…\tCtrl+Alt+E");
         item(EXPORT, L"导出图像…\tCtrl+Shift+E");
@@ -533,7 +536,6 @@ template<class Item> void menuItems(int index, Item item) {
         item(EXITAPP, L"退出\tAlt+F4");
         break;
     case 1:
-        item(COMMAND_SEARCH, L"搜索命令…\tCtrl+K");
         item(UNDO, L"撤销\tCtrl+Z", !past.empty());
         item(REDO, L"重做\tCtrl+Shift+Z", !future.empty());
         sep();
@@ -547,8 +549,10 @@ template<class Item> void menuItems(int index, Item item) {
         item(FILLBG, L"填充背景色\tCtrl+Backspace");
         item(TOOL + HEAL, L"修复画笔\tJ");
         item(PERSPECTIVE, L"四角透视副本…");
-        item(TRANSFORM, L"自由变换…\tCtrl+T");
+        item(TRANSFORM, L"自由变换\tCtrl+T");
+        item(NUM_TRANSFORM, L"数值变换…");
         sep();
+        item(CUSTOM_KEYS, L"自定义快捷键…");
         item(EMPTYHISTORY, L"清空历史记录");
         break;
     case 2:
@@ -629,12 +633,22 @@ template<class Item> void menuItems(int index, Item item) {
         item(COLOR_RANGE, L"颜色范围…");
         item(REFINE_SELECTION, L"扩张或收缩选区…", doc.sel.active());
         item(FEATHER_MASK, L"选区羽化为蒙版…", doc.sel.active() && !doc.layer().mask.w);
+        item(EDGE_MASK, L"边缘优化为蒙版…\tCtrl+Alt+R", doc.sel.active() && !doc.layer().mask.w &&
+             !doc.layer().locked && doc.layer().shown() && !doc.layer().adjustsExposure());
         break;
     case 5:
+        item(EFFECT + PHOTO_LOOK, L"照片预设…\tCtrl+Shift+A");
+        item(SAVED_LOOK, L"收藏的调色…");
+        item(REPEAT_LOOK, L"套用上次调色…", previousLook >= 0);
+        sep();
         for (int i = BLUR; i <= POSTER; i++)
             item(EFFECT + i, effectNames[i]);
         break;
     case 6:
+        item(DOCK_DESIGN, L"设计面板", true, !folded && dockPanel == 0 && !hideUI);
+        item(DOCK_PHOTO, L"修图面板", true, !folded && dockPanel == 1 && !hideUI);
+        item(DOCK_COLOR, L"颜色面板", true, !folded && dockPanel == 2 && !hideUI);
+        sep();
         item(FIT, L"适合窗口\tCtrl+0");
         item(ACTUAL, L"实际像素\tCtrl+1");
         item(PLUS, L"放大\tCtrl++");
@@ -665,7 +679,6 @@ template<class Item> void menuItems(int index, Item item) {
     }
 }
 #include "workflow.h"
-#include "selection_workflow.h"
 #include "design_tools.h"
 #include "design_edits.h"
 struct MenuEntry {
@@ -747,13 +760,26 @@ void setParam(int j, int n) {
         n = max(n, params[0].value + 1);
     if (params[j].value == n && !previewBefore)
         return;
+    if (adjustment == PHOTO_LOOK && j == 0 &&
+        studio::lookPosition(n) / 4 != studio::lookPosition(params[0].value) / 4)
+        updateLookThumbs(n);
     params[j].value = n;
     previewBefore = false;
-    rebuildLut();
-    invalidate(doc.area());
+    if (refining) {
+        refresh();
+        return;
+    }
+    if (adjustment != PHOTO_LOOK)
+        rebuildLut();
+    if (!gradeComposite)
+        invalidate(doc.area());
     refresh();
 }
 void command(int id) {
+    if (!drag && (id == WORK || id == WORK + 1)) {
+        switchLayout(id - WORK);
+        return;
+    }
     if (!id || drag || pending)
         return;
     tipVisible = false;
@@ -769,6 +795,40 @@ void command(int id) {
         PostMessageW(win, WM_CLOSE, 0, 0);
         return;
     }
+    if (xf.active && id != FIT && id != MINUS && id != PLUS && id != ACTUAL) {
+        if (id == TRANS_RESET)
+            xf.reset();
+        else if (id == TRANS_APPLY || id == TRANS_CANCEL) {
+            if (id == TRANS_APPLY && (xf.angle || xf.scale != 1 || xf.dx || xf.dy)) {
+                if (doc.target().type && (doc.sel.active() || xf.angle || xf.scale != 1) &&
+                    ask(L"这次变换会将文字转为像素。要保留可编辑文字，可先取消并复制文字层。继续？") != IDYES)
+                    return;
+                transformPixels(xf.scale, xf.scale, xf.angle * 180 / PI, xf.dx, xf.dy);
+            }
+            xf.active = holdingSpace = false;
+            tool = xf.previousTool;
+            xf.reset();
+            notice(id == TRANS_APPLY ? L"已确认变换" : L"已取消变换");
+        } else
+            notice(L"自由变换中    Enter 应用    Esc 取消");
+        changed();
+        return;
+    }
+    if (perspective.active && id != FIT && id != MINUS && id != PLUS && id != ACTUAL) {
+        if (id == QUAD_NUM)
+            perspectiveDialog();
+        else if (id == QUAD_RESET)
+            perspective.update(canvasCorners());
+        else if (id == QUAD_CANCEL || id == QUAD_APPLY) {
+            if (id == QUAD_APPLY)
+                perspectiveCopy(perspective.points);
+            perspective.active = false;
+            notice(id == QUAD_APPLY ? L"已生成 8 位透视副本，原图层隐藏保留" : L"已取消透视");
+        } else
+            notice(L"拖动角点调整透视，Enter 应用，Esc 取消");
+        changed();
+        return;
+    }
     if (id >= SKIN && id < SKIN + 3) {
         applyTheme(id - SKIN);
         dark(win);
@@ -776,8 +836,64 @@ void command(int id) {
         notice(Str(themeLabels[theme]) + L"外观");
         return;
     }
+    if (refining && id != FIT && id != ACTUAL && id != MINUS && id != PLUS) {
+        if (id == CANCELFX || id == APPLY || id == COPYFX) {
+            edgePreview.finish(id != CANCELFX);
+            notice(id == CANCELFX ? L"已保留原选区" : L"已生成可编辑蒙版，原图像素保留");
+        } else if (id == COMPARE)
+            previewBefore = !previewBefore;
+        else if (id == EDGE_UNDO || id == EDGE_REDO || id == UNDO || id == REDO)
+            edgePreview.step(id == EDGE_REDO || id == REDO);
+        else if (id >= EDGE_CHECKER && id <= EDGE_OVERLAY)
+            edgePreview.background = id;
+        else if (id == EDGE_ADD || id == EDGE_SUB)
+            edgePreview.erase = id == EDGE_SUB;
+        else if (id == RESETFX || id == EDGE_MORE || id == EDGE_LESS) {
+            edgePreview.calculate(id == RESETFX ? 3 : edgePreview.radius + (id == EDGE_MORE ? 1 : -1));
+            if (id == RESETFX) {
+                params[0].value = 100;
+                params[1].value = 0;
+                params[2].value = 24;
+            }
+            previewBefore = false;
+        } else if (id >= PARAMNUM && id < PARAMNUM+3) {
+            auto& p = params[id-PARAMNUM];
+            setParam(id-PARAMNUM,input(p.name,p.value,p.lo,p.hi));
+        } else
+            notice(L"请先确认或取消边缘优化");
+        changed();
+        return;
+    }
     if (previewActive && id != FIT && id != ACTUAL && id != MINUS && id != PLUS) {
-        if (id == COPYFX) {
+        if (adjustment == PHOTO_LOOK && id >= LOOK_FIRST && id < LOOK_FIRST + studio::lookCount)
+            setParam(0, id - LOOK_FIRST);
+        else if (adjustment == PHOTO_LOOK && id >= LOOK_GROUP && id < LOOK_GROUP + studio::lookGroupCount)
+            setParam(0, studio::lookGroups[id - LOOK_GROUP].ids[0]);
+        else if (adjustment == PHOTO_LOOK && (id == LOOK_LAYER || id == LOOK_WHOLE))
+            lookScope(id == LOOK_WHOLE);
+        else if (adjustment == PHOTO_LOOK && id == TOGGLE_FAVORITE) {
+            int& amount = favorites[params[0].value];
+            if (amount || params[1].value) {
+                amount = amount ? 0 : params[1].value;
+                localOptions(true);
+                notice(amount ? L"已收藏风格和强度，在「滤镜」中调用" : L"已取消收藏");
+            } else
+                notice(L"请先提高预设强度");
+        } else if (adjustment == PHOTO_LOOK && id == RESETFX)
+            setParam(1, 100);
+        else if (adjustment == PHOTO_LOOK && (id == COPYFX || id == APPLY || id == CANCELFX)) {
+            bool apply = id != CANCELFX && params[1].value != 0;
+            bool whole = previewWhole;
+            int recipe = params[0].value, amount = params[1].value;
+            endPreview(apply, id == COPYFX);
+            if (apply) {
+                previousLook = recipe;
+                previousStrength = amount;
+            }
+            if (apply)
+                historyTab = false;
+            notice(!apply ? L"未应用照片预设" : whole ? L"已生成全图副本，原图层隐藏保留" : L"已应用照片预设");
+        } else if (id == COPYFX) {
             endPreview(true, true);
             historyTab = false;
             notice(L"调整已应用到副本，原图层已隐藏，可点眼睛恢复。");
@@ -785,7 +901,8 @@ void command(int id) {
             endPreview(id == APPLY);
         else if (id == COMPARE) {
             previewBefore = !previewBefore;
-            invalidate(doc.area());
+            if (!gradeComposite)
+                invalidate(doc.area());
         } else if (id == RESETFX)
             startPreview(adjustment);
         else if (id >= PARAMNUM && id < PARAMNUM + int(params.size())) {
@@ -866,6 +983,18 @@ void command(int id) {
         switchLayout(id - WORK);
         return;
     }
+    if (id >= DOCK_DESIGN && id <= DOCK_COLOR) {
+        if (hideUI)
+            switchLayout(prevWorkspace, false);
+        dockPanel = id - DOCK_DESIGN;
+        folded = false;
+        if (!historyTab)
+            scrollY = max(0, int(doc.layers.size()) - 1 - doc.cur);
+        preferences(true);
+        visibleRows = 0;
+        refresh();
+        return;
+    }
     if (id == COLLAPSE) {
         folded = !folded;
         preferences(true);
@@ -918,9 +1047,42 @@ void command(int id) {
     }
     if (id >= MODE && id < MODE + modeCount && !doc.layer().adjustsExposure())
         layerOp(L"混合模式", [&]() { doc.layer().mode = id - MODE; });
-    if (id >= EFFECT && id <= EFFECT + CURVES)
+    if (id >= EFFECT && id <= EFFECT + PHOTO_LOOK)
         doEffect(id - EFFECT);
     switch (id) {
+    case CUSTOM_KEYS:
+        configureKeys();
+        break;
+    case SAVED_LOOK:
+    case REPEAT_LOOK: {
+        int recipe = previousLook, amount = previousStrength;
+        if (id == SAVED_LOOK) {
+            vector<int> indices;
+            vector<Str> names;
+            for (int i = 0; i < studio::lookCount; ++i)
+                if (favorites[i]) {
+                    indices.push_back(i);
+                    names.push_back(Str(studio::photoLooks[i].name) + L"    " + num(favorites[i]) + L"%");
+                }
+            if (names.empty()) {
+                notice(L"在照片预设右上角收藏喜欢的风格和强度");
+                break;
+            }
+            vector<Field> fields{{L"风格与强度", L"0", move(names)}};
+            if (!form(L"收藏的调色", fields))
+                break;
+            recipe = indices.at(number(fields[0].value, 0, int(indices.size())-1));
+            amount = favorites[recipe];
+        }
+        if (recipe < 0) {
+            notice(L"本次打开软件后还没有应用照片预设");
+            break;
+        }
+        doEffect(PHOTO_LOOK);
+        setParam(0, recipe);
+        setParam(1, amount);
+        break;
+    }
     case PLACESTUDIO:
         openPath(pathDialog(0), true, true);
         break;
@@ -983,33 +1145,30 @@ void command(int id) {
     case COPYRASTER:
         studio::rasterCopy();
         break;
+    case PREFLIGHT:
+        message(inspectExport().summary);
+        break;
     case PSD_STRUCTURE: {
         check(doc.hasGroups() || doc.hasClipping(), L"请先编组或添加剪贴蒙版。");
         structuredLayers(doc);
-        if (ask(L"输出 8 位 RGB 像素图层，保留支持的单级组与剪贴。智能源、色彩配置、路径和参考线请另存 RXP。继续？") != IDYES)
-            break;
         auto path = pathDialog(6);
         if (path.empty())
             break;
-        check(!protectedExport(path), L"请选择不同于源文件和已打开工程的路径。");
+        FileRevision revision;
+        if (!approveExport(path, revision, nullptr, true))
+            break;
         safeReplace(path, [](const Str& tmp) {
             writePSD(tmp, true);
             auto result = readPSD(tmp);
             check(!psdReport.fallback && result.layers.size() == doc.layers.size() &&
                   result.hasGroups() == doc.hasGroups() && result.hasClipping() == doc.hasClipping(),
                   L"未通过结构回读，请保存 RXP。");
-        });
+        }, false, &revision);
         notice(L"已导出并回读 PSD 结构副本");
         break;
     }
     case PSDEXPORT:
     case PRESERVE: {
-        if (id == PSDEXPORT && (doc.needsStackComposite() || doc.hasGroups()) &&
-            ask(L"此文档含组、样式、剪贴或曝光调整。导出的 PSD 将是单个 8 位合成图层。继续导出？") != IDYES)
-            break;
-        if (id == PSDEXPORT && !doc.needsStackComposite() && !doc.hasGroups() && studio::special(doc) &&
-            ask(L"PSD 副本为 8 位 RGB，不包含智能对象源信息。继续导出？") != IDYES)
-            break;
         auto path = pathDialog(id == PSDEXPORT ? 6 : 3);
         if (path.empty())
             break;
@@ -1017,8 +1176,12 @@ void command(int id) {
               L"请选择其他文件名，保留原工程。");
         if (id == PRESERVE)
             writeWithBackup(path, fileRevision(path));
-        else
-            saveFile(path);
+        else {
+            FileRevision revision;
+            if (!approveExport(path, revision))
+                break;
+            saveFile(path, 92, nullptr, &revision);
+        }
         notice(L"已导出副本    " + leaf(path));
         break;
     }
@@ -1071,6 +1234,12 @@ void command(int id) {
             refineSelection(number(fields[1].value, 1, 60), fields[0].value == L"1");
         break;
     }
+    case EDGE_MASK:
+        if (hideUI)
+            switchLayout(prevWorkspace,false);
+        edgePreview.start();
+        notice(L"拖动修边，Alt 反向涂抹，反斜杠对照原选区");
+        break;
     case FEATHER_MASK: {
         vector<Field> f{{L"羽化半径（像素）", L"12"}};
         if (form(L"选区羽化为蒙版", f, L"在当前图层添加软边蒙版，保留原像素。"))
@@ -1126,9 +1295,8 @@ void command(int id) {
         auto path = pathDialog(2);
         if (path.empty())
             break;
-        check(!protectedExport(path), L"请保留原文件和打开的工程，选择其他导出位置。");
-        if (studio::special(doc) && ext(path) != L".tif" && ext(path) != L".tiff" &&
-            ask(L"快速导出使用 8 位 sRGB 预览。要保留高精度请用「导出母版」。继续快速导出？") != IDYES)
+        FileRevision revision;
+        if (!approveExport(path, revision))
             break;
         int q = 92;
         if (ext(path) == L".jpg" || ext(path) == L".jpeg") {
@@ -1138,7 +1306,7 @@ void command(int id) {
             q = number(f[0].value, 1, 100);
         }
         SetCursor(LoadCursor(nullptr, IDC_WAIT));
-        saveFile(path, q);
+        saveFile(path, q, nullptr, &revision);
         notice(L"已导出    " + leaf(path));
         break;
     }
@@ -1171,7 +1339,20 @@ void command(int id) {
     case FILLBG:
         fillSelection(id == FILLBG ? bg : fg, id == CLEAR);
         break;
-    case TRANSFORM: {
+    case TRANSFORM:
+        doc.editable();
+        check(!doc.target().obj || !doc.sel.active(), L"智能对象只能整体变换。请先取消选区。");
+        if (!doc.masking) {
+            xf.reset();
+            xf.previousTool = tool;
+            tool = MOVE;
+            holdingSpace = false;
+            xf.active = true;
+            notice(L"拖动移动，角点缩放，圆点旋转    Shift 吸附    Enter 确认");
+            break;
+        }
+        [[fallthrough]];
+    case NUM_TRANSFORM: {
         vector<Field> f{{L"宽度 (%)", L"100"},
                         {L"高度 (%)", L"100"},
                         {L"顺时针角度 (°)", L"0"},
@@ -1275,7 +1456,13 @@ void command(int id) {
         break;
     }
     case PERSPECTIVE:
-        perspectiveDialog();
+        checkPerspectiveLayer();
+        if (hideUI)
+            switchLayout(prevWorkspace, false);
+        fit();
+        perspective.update(canvasCorners());
+        perspective.active = true;
+        notice(L"拖动角点 · Enter 生成 8 位副本 · 画布外裁掉");
         break;
     case PATH_SELECT:
         selectContour();
@@ -1295,16 +1482,8 @@ void command(int id) {
         doc.editable();
         check(doc.layer().img.type != nullptr, L"请选择带 T 标识的文字图层。");
         auto spec = *doc.layer().img.type;
-        vector<Field> settings{{L"文本框宽度 (px)", num(spec.paragraphWidth)},
-                               {L"段落对齐", num(spec.paragraphAlign), {L"左对齐", L"居中", L"右对齐"}},
-                               {L"附加字距 (px)", num(spec.tracking)}, {L"附加行距 (px)", num(spec.leading)}};
-        if (form(L"段落宽度与对齐", settings, L"字距 0–300，行距 0–1500。宽度为 0 只按手动换行。")) {
-            spec.tracking = number(settings[2].value, 0, 300);
-            spec.leading = number(settings[3].value, 0, 1500);
-            spec.paragraphWidth = number(settings[0].value, 0, 16384);
-            spec.paragraphAlign = spec.paragraphWidth ? number(settings[1].value, 0, 2) : 0;
+        if (paragraphSettings(spec))
             setType(move(spec), true);
-        }
         break;
     }
     case RASTERIZE:
@@ -1415,10 +1594,10 @@ void command(int id) {
         });
         break;
     case ALL:
-        doc.sel = {doc.area()};
+        setSelection({doc.area()}, L"全选");
         break;
     case NONE:
-        doc.sel = {};
+        setSelection({}, L"取消选择");
         break;
     case INVERSE:
         inverseSelection();
@@ -1501,24 +1680,25 @@ void command(int id) {
         break;
     case HELP:
         message(
-            L"快速上手\n\nCtrl+K 搜索命令，Ctrl+Tab 切换文档，Ctrl+W 关闭标签。\n\nF6 切换配色，F7 切换工作区，Tab "
-            L"切换专注。\n可拖动图层排序，右下角有三种外观。\n\nCtrl+N 新建，Ctrl+O "
+            L"快速上手\n\nCtrl+F 或 Ctrl+K 搜索，Ctrl+Tab 切换文档，Ctrl+W 关闭标签。\n\nF6 切换配色，F7 切换工作区，Tab "
+            L"切换专注。标准与修图共用全部功能，右侧可切换设计、修图和颜色。\n可拖动图层排序，右下角有三种外观。\n\nCtrl+N 新建，Ctrl+O "
             L"打开，Ctrl+Shift+O 置入。\nCtrl+S 保存分层工程，Ctrl+Shift+E "
             L"导出图片。\nCtrl+Alt+E 导出母版，F8 预览，Ctrl+P 打样。\n双击 S 缩略图显影，按 I 后 Shift "
             L"单击查看通道。\n\n滚轮缩放，空格拖动，Ctrl+0 适合窗口，Tab 隐藏面板。\nB 画笔，E "
             L"橡皮，方括号调笔径，Alt 单击取色。\nV 移动，M 框选，L 套索，W 魔棒，C 裁剪后按 "
-            L"Enter。\nT 添加文字，Ctrl+Enter 编辑文字，S "
+            L"Enter。\nCtrl+T 自由变换，Enter 应用，Esc 取消。\nT 单击输入，拖选字词可改字体字号，Ctrl+B 加粗，Enter 换行，Alt 单击取字色，Ctrl+Enter 确认。\n有选区时 Ctrl+Alt+R 修边，Alt 反向涂抹。\n选中文字层按 I 单击换色。S "
             L"仿制图章。\nJ 修复，P 钢笔，Ctrl+G 编组。Ctrl+单击缩略图载入非透明像素，Ctrl+Alt+Shift+E 盖印。\nCtrl+J "
             L"复制图层或选区，Ctrl+D "
             L"取消选择。\n\n图层双击改名，右键有更多操作。蒙版用黑色隐藏、白色显示。\nCtrl+Z "
-            L"撤销，Ctrl+Shift+Z 重做。支持拖入图片文件。");
+            L"撤销选区或编辑，Ctrl+Shift+Z 重做。\nShift+M 切换选框。有选区时 Shift 加选，Alt 减选，同时按取交集。"
+            L"\nCtrl+Shift+A 照片预设，上下换风格，左右换组，反斜杠看原图。\n编辑 → 四角透视副本，拖角点后按 Enter 应用。");
         break;
     case ABOUT: {
         memory();
         auto mb = [](uint64_t v) {
             return num(int(v / 1000000)) + L"." + num(int(v / 100000 % 10)) + L" MB";
         };
-        message(L"Windows x64   /   本地离线版    2.1.0\n\n当前工作集     " + mb(workingSet) +
+        message(L"Windows x64   /   本地离线版    2.5.0\n\n当前工作集     " + mb(workingSet) +
                 L"\n峰值工作集     " + mb(peakWS) + L"\n当前私有提交  " + mb(priv) +
                 L"\n峰值提交量     " + mb(peakPriv) + L"\n\n92 MB 工作集上限     " +
                 (hardWS ? L"已启用" : L"不可用") + L"\n88 MB 提交量上限     " +

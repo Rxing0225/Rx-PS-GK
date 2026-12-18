@@ -335,6 +335,39 @@ void renderAndCheck() {
             }
         }
         switchLayout(0, false);
+        command(EFFECT + PHOTO_LOOK);
+        for (int group = 0; group < studio::lookGroupCount; ++group) {
+            command(LOOK_GROUP + group);
+            drawAll();
+            auto target = [&](int id) {
+                auto hit = find_if(controls.begin(), controls.end(), [&](auto& c){return c.id == id;});
+                check(hit != controls.end(), L"Control unavailable");
+                auto box = hit->box;
+                check(testHit(box.x + box.w/2, box.y + box.h/2) == id && box.right() <= W && box.bottom() <= H - 36,
+                      L"Unreachable or overlapping control");
+                return box;
+            };
+            auto search = target(COMMAND_SEARCH);
+            check(search.x >= target(MENU+7).right() && search.right() < target(NEW).x, L"Search next to Help");
+            for (int id : studio::lookGroups[group].ids)
+                target(LOOK_FIRST + id);
+            target(LOOK_GROUP + group);
+            target(APPLY); target(CANCELFX); target(PARAM + 1); target(COMPARE);
+        }
+        command(CANCELFX);
+        doc.sel = {{412,280,32,41}};
+        command(EDGE_MASK);
+        drawAll();
+        for (int id : {int(EDGE_CHECKER),int(EDGE_OVERLAY),int(EDGE_MORE),int(EDGE_ADD),int(EDGE_SUB),
+                       int(PARAM),PARAM+2,int(COMPARE),int(RESETFX),int(CANCELFX),int(APPLY)}) {
+            auto it = find_if(controls.begin(),controls.end(),[&](auto& c){return c.id==id;});
+            check(it!=controls.end(),L"Missing edge control");
+            Box z=it->box;
+            check(testHit(z.x+z.w/2,z.y+z.h/2)==id && z.right()<=W && z.bottom()<=H-36,
+                  L"Unreachable edge control");
+        }
+        command(CANCELFX);
+        doc.sel={};
         startPreview(CURVES);
         drawAll();
         auto point =
@@ -412,7 +445,7 @@ int run() {
         movingReference();
         report("Movement preview vs commit, normal / mask / elliptical selection");
         renderAndCheck();
-        report("4 DPI x 3 workspaces x 2 tools, full DIB and hit list parity / curve handles and "
+        report("4 DPI x 3 workspaces x 2 tools, full DIB and hit list parity / edge panel / curve handles and "
                "adjustment copies");
         check(peakWS < 100000000 && peakPriv < 100000000, L"Memory");
         fprintf(log, "WS limit %d private limit %d\nPASS\n", hardWS, hardPriv);

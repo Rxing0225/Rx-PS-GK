@@ -60,7 +60,9 @@ Doc readBitmap(const Str& path) {
     }
     return d;
 }
-void writeBitmap(Str path, Str suffix, int quality, const Doc* isolated = nullptr) {
+namespace studio { inline P lookPixel(P, int, int); }
+void writeBitmap(Str path, Str suffix, int quality, const Doc* isolated = nullptr,
+                 int recipe = -1, int amount = 100) {
     const Doc& image = isolated ? *isolated : doc;
     bool jpg = suffix == L".jpg" || suffix == L".jpeg", bmp = suffix == L".bmp",
          tif = suffix == L".tif" || suffix == L".tiff";
@@ -106,6 +108,9 @@ void writeBitmap(Str path, Str suffix, int quality, const Doc* isolated = nullpt
         else
             for (int x = 0; x < image.w; ++x)
                 row[x] = image.pix(x,y);
+        if (recipe >= 0 && amount > 0)
+            for (auto& pixel : row)
+                pixel = studio::lookPixel(pixel, recipe, amount);
         if (jpg || bmp) {
             for (int x = 0; x < image.w; x++) {
                 P p = over(~0u, row[x]);
@@ -248,8 +253,9 @@ void writeType(Bin& f, const Grid& im) {
     f.tag("8BIM");
     f.tag("rxTx");
     auto length = f.mark();
-    bool spacing = t.tracking || t.leading;
-    f.four(spacing ? 3 : t.paragraphWidth ? 2 : 1);
+    bool rich = !t.inks.empty();
+    bool spacing = t.styled() || rich || t.tracking || t.leading;
+    f.four(t.styled() ? 5 : rich ? 4 : spacing ? 3 : t.paragraphWidth ? 2 : 1);
     f.four(unsigned(hash >> 32));
     f.four(unsigned(hash));
     f.four(t.x);
@@ -270,6 +276,26 @@ void writeType(Bin& f, const Grid& im) {
         for (wchar_t c : *str)
             f.two(c);
     }
+    if (t.styled())
+        f.four(unsigned(t.inks.size()));
+    if (rich) {
+        check(t.inks.size() == t.content.size(), L"局部字色记录不完整。");
+        for (P ink : t.inks)
+            f.four(ink);
+    }
+    if (t.styled()) {
+        check(t.validRuns(),L"局部排版无效。");
+        auto runs = t.runs();
+        f.four(unsigned(runs.size()));
+        for (const auto& run : runs) {
+            f.four(run.first);
+            f.four(run.second.size);
+            f.four(run.second.bold);
+            f.four(unsigned(run.second.face.size()));
+            for (auto ch : run.second.face)
+                f.two(ch);
+        }
+    }
     if ((f.tell() - length) % 4)
         f.two(0);
     f.patch(length);
@@ -278,7 +304,7 @@ shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
     if (end - f.tell() < 40)
         return {};
     auto revision = f.u32();
-    if (revision < 1 || revision > 3 || end - f.tell() < 36 + (revision - 1) * 8)
+    if (revision < 1 || revision > 5 || end - f.tell() < 36 + (min(3u,revision) - 1) * 8)
         return {};
     auto spec = make_shared<TypeSpec>();
     hash = uint64_t(f.u32()) << 32;
@@ -295,7 +321,7 @@ shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
             spec->paragraphAlign < 0 || spec->paragraphAlign > 2)
             return {};
     }
-    if (revision == 3) {
+    if (revision >= 3) {
         spec->tracking = int(f.u32());
         spec->leading = int(f.u32());
         if (spec->tracking < 0 || spec->tracking > 300 || spec->leading < 0 || spec->leading > 1500)
@@ -316,6 +342,42 @@ shared_ptr<TypeSpec> readType(Bin& f, int64_t end, uint64_t& hash) {
                 return {};
             str->push_back(ch);
         }
+    }
+    if (revision == 4) {
+        if (!spec->pointText() || end - f.tell() < int64_t(4*spec->content.size()))
+            return {};
+        for (size_t i = 0; i < spec->content.size(); ++i)
+            spec->inks.push_back(f.u32());
+    }
+    if (revision == 5) {
+        if (end-f.tell()<8)
+            return {};
+        auto n = f.u32();
+        if ((n && n != spec->content.size()) || end-f.tell() < 4LL*n+4)
+            return {};
+        for (unsigned i=0; i<n; ++i)
+            spec->inks.push_back(f.u32());
+        unsigned count = f.u32();
+        if (count > spec->content.size())
+            return {};
+        for (unsigned i=0; i<count; ++i) {
+            if (end-f.tell()<16)
+                return {};
+            unsigned len=f.u32(), pixels=f.u32(), heavy=f.u32(), size=f.u32();
+            if (!len || len > spec->content.size()-spec->letters.size() || !pixels || pixels>1500 ||
+                heavy>1 || !size || size>=LF_FACESIZE || end-f.tell()<2LL*size)
+                return {};
+            LetterStyle font{L"",int(pixels),bool(heavy)};
+            for (unsigned k=0;k<size;++k) {
+                auto c=f.u16();
+                if (!c)
+                    return {};
+                font.face.push_back(wchar_t(c));
+            }
+            spec->letters.insert(spec->letters.end(),len,font);
+        }
+        if (!spec->validRuns())
+            return {};
     }
     return spec;
 }
@@ -917,7 +979,7 @@ bool sameRevision(const FileRevision& expected, const FileRevision& current) {
            a.nFileIndexLow == b.nFileIndexLow && a.nFileSizeHigh == b.nFileSizeHigh &&
            a.nFileSizeLow == b.nFileSizeLow && CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) == 0;
 }
-constexpr wchar_t projectConflict[] = L"目标工程已被其他程序修改、替换或移动，请另存为新的 RXP 工程。";
+constexpr wchar_t projectConflict[] = L"目标文件已被其他程序修改、替换或移动，请另存为新文件。";
 template<class Write> void safeReplace(const Str& path, Write write, bool noReplace = false,
                                       const FileRevision* expected = nullptr, FileRevision* written = nullptr) {
     auto split = path.find_last_of(L"\\/");

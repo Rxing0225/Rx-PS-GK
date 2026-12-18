@@ -268,6 +268,12 @@ struct Block {
         return slot->px;
     }
 };
+struct LetterStyle {
+    Str face;
+    int size = 1;
+    bool bold = false;
+    bool operator==(const LetterStyle& s) const { return size == s.size && bold == s.bold && face == s.face; }
+};
 struct TypeSpec {
     Str content, face;
     int x, y, size;
@@ -276,6 +282,34 @@ struct TypeSpec {
     int paragraphWidth = 0;
     int paragraphAlign = 0;
     int tracking = 0, leading = 0;
+    // Optional RGB per UTF-16 unit. Opacity remains a layer-wide text setting.
+    vector<P> inks;
+    vector<LetterStyle> letters;
+    LetterStyle baseStyle() const { return {face,size,bold}; }
+    bool styled() const { return !letters.empty() || (!inks.empty() && !pointText()); }
+    bool validRuns() const {
+        if (letters.empty())
+            return true;
+        if (letters.size() != content.size())
+            return false;
+        for (size_t i=0; i<letters.size(); ++i) {
+            const auto& f = letters[i];
+            if (f.size < 1 || f.size > 1500 || f.face.empty() || f.face.size() >= LF_FACESIZE ||
+                (i && IS_LOW_SURROGATE(content[i]) && IS_HIGH_SURROGATE(content[i-1]) && !(f == letters[i-1])))
+                return false;
+        }
+        return true;
+    }
+    vector<pair<int,LetterStyle>> runs() const {
+        vector<pair<int,LetterStyle>> v;
+        for (auto& f : letters)
+            if (!v.empty() && v.back().second == f)
+                ++v.back().first;
+            else
+                v.push_back({1,f});
+        return v;
+    }
+    bool pointText() const { return !paragraphWidth && content.find(L"\\n") == Str::npos; }
 };
 shared_ptr<const TypeSpec> translatedType(const shared_ptr<const TypeSpec>& old, int dx, int dy) {
     if (!old)
@@ -554,7 +588,9 @@ struct Doc {
 } doc;
 Grid flat;
 vector<unsigned char> valid;
-bool previewActive = false, previewBefore = false;
+bool previewActive = false, previewBefore = false, previewWhole = false;
+bool gradeComposite = false, refining = false;
+bool previewLayer() { return previewActive && !refining && !previewBefore && !gradeComposite; }
 P previewPixel(P p);
 void resetFlat() {
     flat = Grid(doc.w, doc.h);
@@ -588,7 +624,7 @@ void renderStackTile(int i, P* dst) {
             if (!layer.exposure)
                 continue;
             auto mask = layer.mask.w ? layer.mask.read(i) : nullptr;
-            bool maskPreview = previewActive && !previewBefore && doc.masking && &layer == &doc.layer();
+            bool maskPreview = previewLayer() && doc.masking && &layer == &doc.layer();
             const float gain = exp2f(layer.exposure * .01f);
             for (int k = 0; k < N; ++k) {
                 int value = mask ? lum(mask[k]) : layer.mask.w ? lum(layer.mask.base) : 255;
@@ -602,7 +638,7 @@ void renderStackTile(int i, P* dst) {
         if (!image && !a(layer.img.base))
             continue;
         const auto mask = layer.mask.w ? layer.mask.read(i) : nullptr;
-        const bool preview = previewActive && !previewBefore && &layer == &doc.layer();
+        const bool preview = previewLayer() && &layer == &doc.layer();
         for (int k = 0; k < N; ++k) {
             P pixel = image ? image[k] : layer.img.base;
             if (!a(pixel))
@@ -624,12 +660,10 @@ void renderStackTile(int i, P* dst) {
     }
     finishGroup();
 }
-void renderTile(int i) {
-    P* dst = flat.write(i);
+void compositeTile(int i, P* dst) {
     fill_n(dst, N, 0);
     if (doc.needsStackComposite()) {
         renderStackTile(i, dst);
-        valid[i] = 1;
         return;
     }
     for (auto& l : doc.layers)
@@ -639,7 +673,7 @@ void renderTile(int i) {
                 continue;
             auto m = l.mask.w ? l.mask.read(i) : nullptr;
             int op = l.mask.w && !m ? mul(l.opacity, lum(l.mask.base)) : l.opacity;
-            if (previewActive && !previewBefore && &l == &doc.layer()) {
+            if (previewLayer() && &l == &doc.layer()) {
                 int left = i % flat.nx * T, top = i / flat.nx * T;
                 for (int k = 0; k < N; k++) {
                     P q = s ? s[k] : l.img.base;
@@ -666,13 +700,21 @@ void renderTile(int i) {
                     dst[k] = over(dst[k], q, m ? mul(op, lum(m[k])) : op, l.mode);
             }
         }
+}
+void renderTile(int i) {
+    P* dst = flat.write(i);
+    compositeTile(i, dst);
     valid[i] = 1;
 }
-P sample(int x, int y) {
+P compositeSample(int x, int y) {
     int i = flat.idx(x, y);
     if (!valid[i])
         renderTile(i);
     return flat.read(i)[Grid::off(x, y)];
+}
+P sample(int x, int y) {
+    P p = compositeSample(x, y);
+    return gradeComposite && !previewBefore && doc.sel.has(x, y) ? previewPixel(p) : p;
 }
 void bake() {
     for (int i = 0; i < int(valid.size()); i++)
@@ -682,6 +724,7 @@ void bake() {
 struct State {
     Doc doc;
     Str name;
+    bool selectionOnly = false;
 };
 list<State> past, future;
 uint64_t serial = 0, saved = 0;
@@ -695,14 +738,7 @@ void beginEdit(Str name) {
     past.push_back({doc, move(name)});
     pending = true;
 }
-void commit(bool repaint = true) {
-    if (!pending)
-        return;
-    if (repaint)
-        resetFlat();
-    doc.id = ++serial;
-    future.clear();
-    pending = false;
+void trimHistory() {
     while (past.size() > 40)
         past.pop_front();
     while (!past.empty() && pool.top - int(pool.freeList.size()) > 21500)
@@ -719,6 +755,44 @@ void commit(bool repaint = true) {
             break;
         }
     }
+}
+void commit(bool repaint = true) {
+    if (!pending)
+        return;
+    if (repaint)
+        resetFlat();
+    doc.id = ++serial;
+    future.clear();
+    pending = false;
+    trimHistory();
+}
+// Selections are transient. Swap just the selection on undo, keeping the saved
+// document version, active layer and cached composite intact.
+void setSelection(Selection next, Str name) {
+    check(!pending, L"上一步操作尚未完成。");
+    auto same = [&] {
+        auto u = next.bounds, v = doc.sel.bounds;
+        if (u.x != v.x || u.y != v.y || u.w != v.w || u.h != v.h)
+            return false;
+        auto& x = next.mask;
+        auto& y = doc.sel.mask;
+        if (x.w != y.w || x.h != y.h || x.base != y.base)
+            return false;
+        for (int i = 0; i < int(x.data.size()); ++i) {
+            if (x.data[i] == y.data[i])
+                continue;
+            if (!x.data[i] || !y.data[i] || memcmp(x.read(i), y.read(i), B))
+                return false;
+        }
+        return true;
+    };
+    if (same())
+        return;
+    past.push_back({{}, move(name), true});
+    past.back().doc.sel = move(doc.sel);
+    doc.sel = move(next);
+    future.clear();
+    trimHistory();
 }
 void rollback() {
     if (pending) {
@@ -758,6 +832,11 @@ void undo(bool forward = false) {
     auto& to = forward ? past : future;
     if (from.empty())
         return;
+    if (from.back().selectionOnly) {
+        swap(doc.sel, from.back().doc.sel);
+        to.splice(to.end(), from, prev(from.end()));
+        return;
+    }
     to.push_back({move(doc), move(from.back().name)});
     doc = move(from.back().doc);
     from.pop_back();

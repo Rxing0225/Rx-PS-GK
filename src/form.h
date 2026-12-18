@@ -20,6 +20,12 @@ const wchar_t* layoutLabels[] = {L"标准", L"修图", L"专注"};
 P BACK, PANEL, BAR, EDGECLR, SOFT, TXT, MUTED, ACC, TINT, ONACC, RAIL, HOVER, SHADOW;
 int theme = 0, workspace = 0, prevWorkspace = 0;
 bool folded = false;
+bool dockFold[2]{};
+int dockPanel = 0;
+int dockMode() { return workspace == 2 ? prevWorkspace : workspace; }
+array<int, studio::lookCount> favorites{};
+int previousLook = -1, previousStrength = 100;
+array<int, 6> quickKeys{};
 bool autoRecoveryPreference = true;
 void applyTheme(int index) {
     theme = clamp(index, 0, 2);
@@ -45,12 +51,34 @@ Str prefsFile() {
         return L"";
     return Str(base) + L"\\LocalImageEditor.ui.ini";
 }
+void localOptions(bool save) {
+#ifndef MZ_GUI_TEST
+    auto path = prefsFile();
+    if (path.empty())
+        return;
+    auto option = [&](const wchar_t* section, size_t i, int& value, int limit) {
+        auto key = to_wstring(i);
+        if (save)
+            WritePrivateProfileStringW(section, key.c_str(), to_wstring(value).c_str(), path.c_str());
+        else {
+            auto n = GetPrivateProfileIntW(section, key.c_str(), 0, path.c_str());
+            value = n <= unsigned(limit) ? int(n) : 0;
+        }
+    };
+    for (size_t i = 0; i < favorites.size(); ++i)
+        option(L"FavoriteAmount", i, favorites[i], 100);
+    for (size_t i = 0; i < quickKeys.size(); ++i)
+        option(L"QuickKey", i, quickKeys[i], 255);
+#endif
+}
 void preferences(bool save) {
 #ifdef MZ_GUI_TEST
     if (!save) {
         applyTheme(0);
         workspace = prevWorkspace = 0;
         folded = false;
+        dockPanel = 0;
+        dockFold[0] = dockFold[1] = false;
     }
 #else
     Str path = prefsFile();
@@ -58,15 +86,21 @@ void preferences(bool save) {
     if (save) {
         if (path.empty())
             return;
-        packed = theme + workspace * 4 + prevWorkspace * 16 + int(folded) * 32 + int(!autoRecoveryPreference) * 64;
+        dockFold[dockMode()] = folded;
+        packed = theme + workspace * 4 + prevWorkspace * 16 + int(dockFold[0]) * 32 +
+                 int(!autoRecoveryPreference) * 64 + int(dockFold[1]) * 128;
         WritePrivateProfileStringW(L"UI", L"Layout", to_wstring(packed).c_str(), path.c_str());
     } else {
         if (!path.empty())
             packed = GetPrivateProfileIntW(L"UI", L"Layout", 0, path.c_str());
+        localOptions(false);
         applyTheme(packed & 3);
         workspace = min(2, int((packed >> 2) & 3));
         prevWorkspace = (packed >> 4) & 1;
-        folded = (packed & 32) != 0;
+        dockPanel = dockMode();
+        dockFold[0] = (packed & 32) != 0;
+        dockFold[1] = (packed & 128) != 0;
+        folded = dockFold[dockPanel];
         autoRecoveryPreference = (packed & 64) == 0;
     }
 #endif

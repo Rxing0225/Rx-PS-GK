@@ -89,6 +89,7 @@ void batchDialog() {
 struct CommandChoice {
     int id;
     Str title;
+    int rank = 0;
 };
 vector<CommandChoice> findCommands(Str term) {
     struct NamedCommand {
@@ -117,6 +118,7 @@ vector<CommandChoice> findCommands(Str term) {
                                                  {PROOFSET, L"配置软打样"},
                                                  {PROOFTOGGLE, L"切换软打样"},
                                                  {EFFECT + CURVES, L"曲线"},
+                                                 {EFFECT + PHOTO_LOOK, L"照片预设 滤镜 调色"},
                                                  {MASK, L"添加蒙版"},
                                                  {COLOR_RANGE, L"颜色范围选区"},
                                                  {FEATHER_MASK, L"选区羽化为蒙版"},
@@ -144,18 +146,58 @@ vector<CommandChoice> findCommands(Str term) {
                                                  {FIT, L"适合窗口"},
                                                  {ACTUAL, L"实际像素"},
                                                  {HELP, L"快速上手"}};
-    term = lower(term);
+    auto normalize = [](Str s) {
+        s = lower(s);
+        s.erase(remove_if(s.begin(), s.end(), [](wchar_t c) {
+            return iswspace(c) || c == '+' || c == L'·' || c == L'…';
+        }), s.end());
+        return s;
+    };
+    term = normalize(move(term));
     vector<CommandChoice> result;
     auto add = [&](int id, Str label) {
         Str keys = label;
         for (auto& extra : available)
             if (extra.id == id)
                 keys += Str(L" ") + extra.name;
-        if (lower(keys).find(term) == Str::npos)
+        switch (id) {
+        case EFFECT + PHOTO_LOOK: keys += L" Camera Raw Lightroom ACR 风格 调色预设 yushe tiaose lvjing zhaopian"; break;
+        case EFFECT + CURVES: keys += L" curves 提亮 quxian"; break;
+        case EFFECT + HSL: keys += L" HSL hue saturation sexiang baohedu"; break;
+        case EFFECT + LEVEL: keys += L" levels sejie"; break;
+        case TRANSFORM: keys += L" transform 旋转 缩放 ziyou bianhuan ziyoubianhuan suofang"; break;
+        case PERSPECTIVE: keys += L" 透视变形 扭曲 perspective toushi sijiaotoushi"; break;
+        case TOOL + WAND: keys += L" magic wand 抠图 mobang koutu"; break;
+        case TOOL + PEN_TOOL: keys += L" pen 抠图 gangbi"; break;
+        case TOOL + PICK: keys += L" eyedropper 取色 xiguan quse"; break;
+        case TOOL + BRUSH: keys += L" brush 笔刷 huabi"; break;
+        case TOOL + TEXTTOOL: keys += L" text type 打字 wenzi dazi"; break;
+        case TOOL + OVALSEL: keys += L" Shift+M 椭圆选区 tuoyuan"; break;
+        case TOOL + RECTSEL: keys += L" 矩形选区 marquee xuanqu juxing"; break;
+        case MASK: keys += L" layer mask 抠图 mengban"; break;
+        case EXPORT: keys += L" export 导出图片 jpg daochu"; break;
+        case RESIZE: keys += L" resize image size 改尺寸 tuxiangdaxiao"; break;
+        case UNDO: keys += L" undo 撤回 chexiao chehui"; break;
+        case EDGE_MASK: keys += L" koutu bianyuan 抠图 选择并遮住 refine edge select and mask"; break;
+        case TOOL + HEAL: keys += L" xiufu xiufuhuabi heal"; break;
+        case TOOL + MOVE: keys += L" yidong move"; break;
+        case TOOL + CROP: keys += L" caijian crop"; break;
+        case DOCK_COLOR: keys += L" yanse color"; break;
+        case DOCK_PHOTO: keys += L" xiutu photo"; break;
+        case DOCK_DESIGN: keys += L" sheji design"; break;
+        case CUSTOM_KEYS: keys += L" kuaijiejian shortcut"; break;
+        case PREFLIGHT: keys += L" daochujiancha preflight"; break;
+        case SAVED_LOOK: keys += L" shoucang favorites"; break;
+        case MAKE_GROUP: keys += L" bianzu group"; break;
+        case ALIGN_LAYERS: keys += L" duiqi align"; break;
+        }
+        if (normalize(keys).find(term) == Str::npos)
             return;
         if (none_of(result.begin(), result.end(), [&](auto& c) { return c.id == id; })) {
             replace(label.begin(), label.end(), L'\t', L' ');
-            result.push_back({id, move(label)});
+            auto tail = normalize(label.substr(label.rfind(L' ') + 1));
+            int rank = term.empty() ? 0 : tail == term ? 3 : normalize(label).find(term) != Str::npos ? 2 : 1;
+            result.push_back({id, move(label), rank});
         }
     };
     for (int i = 0; i < 9; ++i)
@@ -168,24 +210,14 @@ vector<CommandChoice> findCommands(Str term) {
     add(FONTNAME, L"系统字体预览");
     add(TAB_NEXT, L"切换到下一文档 Ctrl+Tab");
     add(TAB_PREV, L"切换到上一文档 Ctrl+Shift+Tab");
+    for (int i = 0; i < studio::lookCount; ++i) {
+        int group = studio::lookPosition(i) / 4;
+        add(LOOK_FIRST + i, Str(L"预设 · ") + studio::lookGroups[group].name + L" · " + studio::photoLooks[i].name);
+    }
+    stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.rank > b.rank; });
     return result;
 }
-void commandSearch() {
-    vector<Field> query{{L"关键词", L""}};
-    if (!form(L"搜索命令", query, L"搜索可用菜单、工具和快捷键。留空浏览全部。"))
-        return;
-    auto result = findCommands(query[0].value);
-    if (result.empty()) {
-        message(L"当前文档没有匹配的可用命令。");
-        return;
-    }
-    vector<Str> titles;
-    for (auto& item : result)
-        titles.push_back(item.title);
-    vector<Field> pick{{L"匹配命令", L"0", move(titles)}};
-    if (form(L"运行命令", pick))
-        command(result.at(number(pick[0].value, 0, int(result.size()) - 1)).id);
-}
+#include "search.h"
 
 #include <shlobj.h>
 vector<Str> folderInputs(const Str& root) {
@@ -215,7 +247,9 @@ vector<Str> folderInputs(const Str& root) {
 }
 template <class Continue>
 BatchOutcome convertFolder(const Str& from, const Str& to, int presetIndex, const vector<Str>& files,
-                           Continue proceed) {
+                           Continue proceed, int recipe = -1, int amount = 100) {
+    check(recipe >= -1 && recipe < studio::lookCount && amount >= 0 && amount <= 100,
+          L"请检查预设和强度。");
     check(!sameDocument(from, to), L"请选择不同的输出文件夹。");
     const auto& preset = exportPresets[presetIndex];
     BatchOutcome outcome;
@@ -232,7 +266,7 @@ BatchOutcome convertFolder(const Str& from, const Str& to, int presetIndex, cons
             auto data = studio::load(source);
             check(sameRevision(before, fileRevision(source)), L"文件读取期间已改变。");
             safeReplace(
-                target, [&](const Str& tmp) { writeBitmap(tmp, preset.suffix, preset.quality, &data); },
+                target, [&](const Str& tmp) { writeBitmap(tmp, preset.suffix, preset.quality, &data, recipe, amount); },
                 true);
             ++outcome.written;
         } catch (const Error& e) {
@@ -254,9 +288,13 @@ void folderDialog() {
     vector<Str> choices;
     for (auto& p : exportPresets)
         choices.emplace_back(p.label);
-    vector<Field> fields{{L"输出预设", L"0", move(choices)}};
+    vector<Str> recipes{L"不调色"};
+    for (int i = 0; i < studio::lookCount; ++i)
+        recipes.push_back(Str(favorites[i] ? L"★ " : L"") + studio::photoLooks[i].name);
+    vector<Field> fields{{L"输出预设", L"0", move(choices)},
+                         {L"整图调色", L"0", move(recipes)}, {L"调色强度 (%)", L"100"}};
     if (!form(L"转换 " + num(int(files.size())) + L" 个磁盘文件", fields,
-              L"8 位 sRGB，读取磁盘文件，TIFF 仅首页。"))
+              L"8 位 sRGB，TIFF 仅首页。默认不调色，同名文件跳过。"))
         return;
     auto to = chooseFolder();
     if (to.empty())
@@ -278,7 +316,8 @@ void folderDialog() {
                                    progress->SetLine(1, file.c_str(), TRUE, nullptr);
                                    progress->SetProgress(i, DWORD(files.size()));
                                    return !progress->HasUserCancelled();
-                               });
+                               }, number(fields[1].value, 0, studio::lookCount)-1,
+                               number(fields[2].value, 0, 100));
     }
     Str text = L"成功 " + num(result.written) + L" 份，跳过或失败 " + num(result.stopped) +
                L" 份，未处理 " + num(int(files.size()) - result.written - result.stopped) + L" 份。";

@@ -4,6 +4,23 @@ void screenShot(const wchar_t* path) {
     Buffer buf;
     buf.make(pw, ph);
     SendMessageW(win, WM_PRINTCLIENT, (WPARAM)buf.dc, PRF_CLIENT);
+    if (finder.edit) {
+        auto z = dev(finder.field());
+        Buffer child;
+        child.make(z.w,z.h);
+        if (PrintWindow(finder.edit,child.dc,PW_CLIENTONLY)) {
+            GdiFlush();
+            if (any_of(child.ptr, child.ptr + z.w*z.h, [](P p) { return (p & 0xffffff) == (TXT & 0xffffff); }))
+                BitBlt(buf.dc, z.x,z.y,z.w,z.h,child.dc,0,0,SRCCOPY);
+        }
+    }
+    if (live.edit) {
+        auto z = dev(textField());
+        int save = SaveDC(buf.dc);
+        SetViewportOrgEx(buf.dc, z.x, z.y, nullptr);
+        SendMessageW(live.edit, WM_PRINTCLIENT, (WPARAM)buf.dc, PRF_CLIENT | PRF_ERASEBKGND);
+        RestoreDC(buf.dc, save);
+    }
     GdiFlush();
     Com<IWICStream> stream;
     Com<IWICBitmapEncoder> enc;

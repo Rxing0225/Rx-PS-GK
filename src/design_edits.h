@@ -44,39 +44,21 @@ void setOverlay(P color) {
     doc.layer().overlay = a(color) ? color : 0;
     commit();
 }
-// Invert the unit square -> quadrilateral homography once. Pixel centers are
-// sampled in premultiplied alpha, and the original layer remains in the stack.
-using Quad = array<POINT, 4>;
-void perspectiveCopy(const Quad& q) {
+void checkPerspectiveLayer() {
     doc.editable();
     check(!doc.sel.active() && !doc.masking, L"请先取消选区并退出蒙版编辑。");
     check(!doc.layer().clipped &&
               (doc.cur + 1 == int(doc.layers.size()) || !doc.layers[doc.cur + 1].clipped),
           L"请先解除当前图层与相邻图层的剪贴关系。");
     check(doc.layers.size() < 40, L"需要一个空余图层位置。");
-    auto edge = [&](int i, int j) { return POINT{q[i].x - q[j].x, q[i].y - q[j].y}; };
-    auto cross = [](POINT a, POINT b) { return double(a.x) * b.y - double(b.x) * a.y; };
-    for (int i = 0; i < 4; ++i)
-        check(cross(edge((i + 1) % 4, i), edge((i + 2) % 4, i)) >= 1,
-              L"从左上开始顺时针输入四个角，四边形应为凸形且不能交叉。");
-    auto a = edge(1, 2), b = edge(3, 2);
-    POINT delta{q[0].x - q[1].x + q[2].x - q[3].x, q[0].y - q[1].y + q[2].y - q[3].y};
-    double den = cross(a, b), g = cross(delta, b) / den, h = cross(a, delta) / den;
-    double A = q[1].x * (1 + g) - q[0].x, B = q[3].x * (1 + h) - q[0].x, C = q[0].x;
-    double D = q[1].y * (1 + g) - q[0].y, E = q[3].y * (1 + h) - q[0].y, F = q[0].y;
-    double ia = E - F * h, ib = C * h - B, ic = B * F - C * E;
-    double id = F * g - D, ie = A - C * g, iff = C * D - A * F;
-    double ig = D * h - E * g, ih = B * g - A * h, ii = A * E - B * D;
+}
+void perspectiveCopy(const Quad& q) {
+    checkPerspectiveLayer();
+    Projection projection;
+    check(projection.set(q), L"请从左上开始顺时针输入四个角，四边形应为凸形且不能交叉。");
     auto warp = [&](const Grid& src, bool mask) {
         Grid out(doc.w, doc.h, mask ? gray(0) : 0);
-        out.each(out.area(), [&](int x, int y, P& p) {
-            double X = x + .5, Y = y + .5, w = ig * X + ih * Y + ii;
-            if (abs(w) < 1e-10)
-                return;
-            double u = (ia * X + ib * Y + ic) / w, v = (id * X + ie * Y + iff) / w;
-            if (u >= 0 && v >= 0 && u < 1 && v < 1)
-                p = linear(src, u * doc.w - .5, v * doc.h - .5);
-        });
+        out.each(out.area(), [&](int x, int y, P& p) { p = projection.at(src, x, y, out.base); });
         return out;
     };
     auto result = doc.layer();
@@ -95,7 +77,7 @@ void perspectiveCopy(const Quad& q) {
     }
 }
 void perspectiveDialog() {
-    Quad q{{{0, 0}, {doc.w, 0}, {doc.w, doc.h}, {0, doc.h}}};
+    auto q = perspective.points;
     vector<Field> fields;
     const wchar_t* labels[] = {L"左上", L"右上", L"右下", L"左下"};
     for (int i = 0; i < 4; ++i) {
@@ -107,5 +89,5 @@ void perspectiveDialog() {
     for (int i = 0; i < 4; ++i)
         q[i] = {number(fields[2 * i].value, -32768, 32768),
                 number(fields[2 * i + 1].value, -32768, 32768)};
-    perspectiveCopy(q);
+    check(perspective.update(q), L"请按顺时针输入四角，不能凹陷或交叉。");
 }

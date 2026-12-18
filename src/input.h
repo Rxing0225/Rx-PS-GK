@@ -2,11 +2,12 @@
 #include "commands.h"
 #ifdef MZ_GUI_TEST
 bool useLiveModifiers = true;
+int testModifiers = 0;
 #endif
 bool down(int key) {
 #ifdef MZ_GUI_TEST
     if (!useLiveModifiers && (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU))
-        return false;
+        return (testModifiers & (key == VK_CONTROL ? 1 : key == VK_SHIFT ? 2 : 4)) != 0;
 #endif
     return GetKeyState(key) < 0;
 }
@@ -36,7 +37,7 @@ void nudge(int dx, int dy) {
     damage(0, 0, pw, S(52));
     if (!hideUI) {
         int k = int(doc.layers.size()) - 1 - doc.cur - scrollY;
-        if (workspace == 1 || historyTab || k < 0 || k >= visibleRows)
+        if (dockPanel == 1 || historyTab || k < 0 || k >= visibleRows)
             damage(S(side), S(102), pw - S(side), ph - S(102));
         else {
             int t = rowsRect.y + k * rowH;
@@ -112,7 +113,16 @@ void adjust() {
 }
 void abortDrag() {
     int t = drag;
+    if (t == EDGE_BRUSH)
+        edgePreview.abort();
+    if (xf.active && t == TOOL + MOVE)
+        xf = dragOrigin;
+    backdrop.clear();
     drag = 0;
+    if (t == QUAD_DRAG) {
+        perspective.update(perspective.previous);
+        perspective.corner = -1;
+    }
     movingRow = false;
     movingLayer = overLayer = -1;
     coverage = {};
@@ -132,7 +142,72 @@ void mouseStart(bool middle = false) {
     tipVisible = false;
     KillTimer(win, 2);
     int id = testHit(mx, my, &dragging);
-    if (previewActive && !middle && !holdingSpace) {
+    if (id == WORK || id == WORK + 1) {
+        switchLayout(id - WORK);
+        if (live.edit)
+            SetFocus(live.edit);
+        return;
+    }
+    if (xf.active) {
+        if (id && !middle) {
+            command(id);
+            return;
+        }
+        if (!view.inside(mx, my))
+            return;
+        ax = bx = ix(px);
+        ay = by = iy(py);
+        screenX = px;
+        screenY = py;
+        offx = ox;
+        offy = oy;
+        dragOrigin = xf;
+        xf.handle = xf.hoverNode();
+        selectionGesture = REPLACE_SELECTION;
+        drag = TOOL + ((middle || holdingSpace) ? HAND : MOVE);
+        SetCapture(win);
+        return;
+    }
+    if (perspective.active && !middle && (!holdingSpace || id)) {
+        if (id)
+            command(id);
+        else if (view.inside(mx, my) && perspective.handle() >= 0) {
+            perspective.corner = perspective.handle();
+            perspective.previous = perspective.points;
+            screenX = px;
+            screenY = py;
+            drag = QUAD_DRAG;
+            SetCapture(win);
+            refresh();
+        }
+        return;
+    }
+    if (live.edit) {
+        int x = ix(px), y = iy(py);
+        if (id)
+            textCommand(id);
+        else if (view.inside(mx, my) && doc.area().inside(x, y)) {
+            if (live.picking || down(VK_MENU))
+                sampleText(sample(x, y));
+            else if (!selectCanvasText(x,y)) {
+                live.spec.x = x;
+                live.spec.y = y;
+                redrawText();
+            }
+            SetFocus(live.edit);
+        }
+        return;
+    }
+    if (refining && !middle && !holdingSpace && !id && view.inside(mx,my) &&
+        doc.area().inside(ix(px),iy(py))) {
+        edgePreview.startStroke(down(VK_MENU));
+        drag = EDGE_BRUSH;
+        SetCapture(win);
+        edgePreview.dab(bx=ix(px),by=iy(py));
+        refresh();
+        return;
+    }
+    if (previewActive && !middle && (!holdingSpace || id)) {
         if ((id >= PARAM && id < PARAM + int(params.size())) ||
             (id >= CURVEPOINT && id < CURVEPOINT + 3)) {
             drag = id;
@@ -218,9 +293,18 @@ void mouseStart(bool middle = false) {
         notice(t == HEAL ? L"已设定修复源" : L"已设定仿制源");
         return;
     }
-    if ((down(VK_MENU) || t == PICK) && t != HAND && doc.area().inside(ax, ay)) {
+    bool combining = doc.sel.active() && t >= RECTSEL && t <= WAND;
+    selectionGesture = !combining ? REPLACE_SELECTION :
+                       down(VK_MENU) ? (down(VK_SHIFT) ? INTERSECT_SELECTION : SUBTRACT_SELECTION) :
+                       down(VK_SHIFT) ? EXTEND_SELECTION : REPLACE_SELECTION;
+    if ((!combining && down(VK_MENU) || t == PICK) && t != HAND && doc.area().inside(ax, ay)) {
         if (t == PICK && down(VK_SHIFT)) {
             studio::readout(ax, ay);
+            return;
+        }
+        if (((t == PICK && !down(VK_MENU)) || t == TEXTTOOL) && !doc.masking &&
+            doc.layer().img.type && !doc.layer().locked && doc.layer().shown()) {
+            sampleText(sample(ax, ay));
             return;
         }
         color(sample(ax, ay));
@@ -239,7 +323,11 @@ void mouseStart(bool middle = false) {
         return;
     }
     if (t == TEXTTOOL) {
-        editTypeDialog(ax, ay, false);
+        auto& layer = doc.layer();
+        bool onText = layer.img.type && layer.shown() && !layer.locked && a(layer.img.get(ax, ay));
+        editTypeDialog(ax, ay, onText);
+        if (onText)
+            selectCanvasText(ax,ay);
         changed();
         return;
     }
@@ -249,7 +337,7 @@ void mouseStart(bool middle = false) {
         return;
     }
     if (t == WAND || t == FILL) {
-        flood(ax, ay, t == WAND);
+        flood(ax, ay, t == WAND, selectionGesture);
         changed();
         return;
     }
@@ -274,8 +362,6 @@ void mouseStart(bool middle = false) {
         points.clear();
         points.push_back({ax, ay});
     }
-    if (t == RECTSEL || t == OVALSEL || t == CROP || t == LASSO)
-        doc.sel = {};
     drag = TOOL + t;
     SetCapture(win);
     refresh();
@@ -283,12 +369,34 @@ void mouseStart(bool middle = false) {
 void mouseMove(int x, int y) {
     int xp = px, yp = py;
     pointer(x, y);
+    if (live.edit && live.anchor >= 0) {
+        selectCanvasText(ix(px),iy(py),true);
+        return;
+    }
     int t = drag - TOOL;
-    int radius = min(20000, rnd(zoom * (brush + 4) / 2) + 7);
+    if (drag == QUAD_DRAG) {
+        auto q = perspective.previous;
+        POINT& p = q[perspective.corner];
+        p.x = clamp(int(p.x) + rnd((x - screenX) / zoom), -32768, 32768);
+        p.y = clamp(int(p.y) + rnd((y - screenY) / zoom), -32768, 32768);
+        if (!perspective.update(q))
+            notice(L"边线不能交叉或凹陷，保留上一个有效位置");
+        return;
+    }
+    int radius = min(20000, rnd(zoom * ((refining ? params[2].value : brush) + 4) / 2) + 7);
     auto region = [&]() {
         damage(min(xp, px) - radius, min(yp, py) - radius, abs(xp - px) + 2 * radius + 2,
                abs(yp - py) + 2 * radius + 2);
     };
+    if (drag == EDGE_BRUSH) {
+        int u = clamp(ix(px),-300,doc.w+300), v = clamp(iy(py),-300,doc.h+300);
+        int count = int(ceil(hypot(u-bx,v-by)/max(1.,params[2].value*.16)));
+        for (int j=1;j<=count;++j)
+            edgePreview.dab(bx+rnd(double(u-bx)*j/count),by+rnd(double(v-by)*j/count));
+        bx=u; by=v;
+        region();
+        return;
+    }
     if (!drag) {
         int id = testHit(mx, my);
         if (id != hover) {
@@ -307,7 +415,7 @@ void mouseMove(int x, int y) {
                 for (auto& c : controls)
                     if (c.id == old || c.id == id)
                         damage(S(c.box.x) - 3, S(c.box.y) - 3, S(c.box.w) + 7, S(c.box.h) + 7);
-        } else if ((tool == BRUSH || tool == ERASE || (tool == STAMP || tool == HEAL)) && !holdingSpace &&
+        } else if ((refining || tool == BRUSH || tool == ERASE || tool == STAMP || tool == HEAL) && !holdingSpace &&
                    (view.inside(mx, my) || dev(view).inside(xp, yp)))
             region();
         return;
@@ -349,7 +457,7 @@ void mouseMove(int x, int y) {
     }
     if (t == LASSO && points.size() < 9000)
         points.push_back({i, j});
-    if (down(VK_SHIFT)) {
+    if (down(VK_SHIFT) && selectionGesture == REPLACE_SELECTION) {
         if (t == RECTSEL || t == OVALSEL || t == RECTANGLE || t == ELLIPSE) {
             int n = max(abs(i - ax), abs(j - ay));
             i = ax + (i < ax ? -n : n);
@@ -366,16 +474,33 @@ void mouseMove(int x, int y) {
     if (t == PEN_TOOL)
         dragNode(i, j);
     if (t == MOVE)
-        xf.calculate(down(VK_SHIFT));
+        xf.calculate(down(VK_SHIFT), dragOrigin);
     refresh();
 }
 void mouseEnd(int x, int y) {
+    if (live.edit && live.anchor >= 0) {
+        mouseMove(x,y);
+        live.anchor = -1;
+        ReleaseCapture();
+        return;
+    }
     if (!drag)
         return;
     mouseMove(x, y);
     int id = drag, t = drag - TOOL;
+    backdrop.clear();
     drag = 0;
     ReleaseCapture();
+    if (id == EDGE_BRUSH) {
+        edgePreview.redo.clear();
+        refresh();
+        return;
+    }
+    if (id == QUAD_DRAG) {
+        perspective.corner = -1;
+        refresh();
+        return;
+    }
     if (id == DRAGROW) {
         if (movingRow && movingLayer != overLayer && mx >= side && mx < W && my >= rowsRect.y - 18 &&
             my < rowsRect.bottom() + 18) {
@@ -411,16 +536,17 @@ void mouseEnd(int x, int y) {
     if (t == RECTSEL || t == CROP || t == OVALSEL) {
         if (box.w > 1 || box.h > 1) {
             if (t == OVALSEL)
-                ellipseSelect(box);
+                ellipseSelect(box, selectionGesture);
             else
-                doc.sel = {box};
+                finishSelection({box}, toolNames[t], selectionGesture);
             if (t == CROP)
                 notice(L"按 Enter 应用裁剪，按 Esc 取消");
-        }
+        } else if (selectionGesture == REPLACE_SELECTION)
+            setSelection({}, L"取消选择");
     } else if (t == LASSO) {
-        lassoSelect(points);
+        lassoSelect(points, false, selectionGesture);
         points.clear();
-    } else if (t == MOVE && (ax != bx || ay != by))
+    } else if (t == MOVE && !xf.active && (ax != bx || ay != by))
         transformPixels(xf.scale, xf.scale, xf.angle * 180 / PI, xf.dx, xf.dy);
     else if (t == GRAD || t == LINE || t == RECTANGLE || t == ELLIPSE)
         shape(ax, ay, bx, by);
@@ -428,9 +554,77 @@ void mouseEnd(int x, int y) {
 }
 void keypress(int key) {
     bool ctrl = down(VK_CONTROL), shift = down(VK_SHIFT), alt = down(VK_MENU);
+    if (key == VK_F7 && !drag && (live.edit || previewActive || perspective.active || xf.active)) {
+        switchLayout(1 - dockMode());
+        return;
+    }
+    if (xf.active) {
+        if (key == VK_ESCAPE) {
+            if (drag)
+                abortDrag();
+            command(TRANS_CANCEL);
+        } else if (key == VK_SPACE)
+            holdingSpace = true;
+        else if (!drag && key == VK_RETURN)
+            command(TRANS_APPLY);
+        else if (!drag && ctrl && key == '0')
+            command(FIT);
+        else if (!drag && key >= VK_LEFT && key <= VK_DOWN) {
+            xf.dx += ((key == VK_RIGHT) - (key == VK_LEFT)) * (shift ? 10 : 1);
+            xf.dy += ((key == VK_DOWN) - (key == VK_UP)) * (shift ? 10 : 1);
+            refresh();
+        }
+        return;
+    }
+    if (perspective.active) {
+        if (key == VK_ESCAPE) {
+            if (drag)
+                abortDrag();
+            command(QUAD_CANCEL);
+        } else if (!drag && key == VK_RETURN)
+            command(QUAD_APPLY);
+        else if (key == VK_SPACE)
+            holdingSpace = true;
+        else if (ctrl && key == '0')
+            command(FIT);
+        return;
+    }
+    if (live.edit) {
+        if (!textKey(key, ctrl))
+            SetFocus(live.edit);
+        return;
+    }
+    if (ctrl && key == 'Z' && selecting()) {
+        abortDrag();
+        return;
+    }
+    if (refining && drag == EDGE_BRUSH && (key == VK_ESCAPE || (ctrl && key == 'Z'))) {
+        abortDrag();
+        return;
+    }
+    if (refining && !drag) {
+        if (ctrl && (key == 'Z' || key == 'Y')) {
+            command(shift || key == 'Y' ? EDGE_REDO : EDGE_UNDO);
+            return;
+        }
+        if (key == VK_OEM_4 || key == VK_OEM_6) {
+            int d = params[2].value;
+            setParam(2,clamp(d+(key == VK_OEM_4 ? -1 : 1)*max(1,d/8),1,300));
+            return;
+        }
+        if (ctrl && key == '1') {
+            command(ACTUAL);
+            return;
+        }
+    }
     if (previewActive && !drag) {
-        if (key == VK_ESCAPE)
+        if (adjustment == PHOTO_LOOK && key >= VK_LEFT && key <= VK_DOWN) {
+            int step = key == VK_LEFT ? -4 : key == VK_RIGHT ? 4 : key == VK_UP ? -1 : 1;
+            setParam(0, studio::lookStep(params[0].value, step));
+        } else if (key == VK_ESCAPE)
             command(CANCELFX);
+        else if (key == VK_OEM_5)
+            command(COMPARE);
         else if (key == VK_RETURN)
             command(ctrl ? COPYFX : APPLY);
         else if (key == VK_SPACE)
@@ -448,6 +642,18 @@ void keypress(int key) {
     }
     if (drag)
         return;
+    if (ctrl && alt && !shift && key == 'R') {
+        command(EDGE_MASK);
+        return;
+    }
+    if (ctrl && alt && !shift && key >= '1' && key <= '6') {
+        int slot = quickKeys[key - '1'];
+        if (slot > 0 && slot < int(size(keyChoices)))
+            command(keyChoices[slot].id);
+        else
+            configureKeys();
+        return;
+    }
     int id = 0;
     if (ctrl) {
         switch (key) {
@@ -457,6 +663,7 @@ void keypress(int key) {
         case 'G':
             id = shift ? BREAK_GROUP : MAKE_GROUP;
             break;
+        case 'F':
         case 'K':
             id = COMMAND_SEARCH;
             break;
@@ -503,7 +710,7 @@ void keypress(int key) {
             id = TRANSFORM;
             break;
         case 'A':
-            id = ALL;
+            id = shift ? EFFECT + PHOTO_LOOK : ALL;
             break;
         case 'D':
             id = NONE;
@@ -551,6 +758,10 @@ void keypress(int key) {
         if (key == VK_BACK)
             id = FILLFG;
     } else {
+        if (shift && key == 'M') {
+            setTool(tool == OVALSEL ? RECTSEL : OVALSEL);
+            return;
+        }
         if (key >= 'A' && key <= 'Z') {
             auto k = strchr(shortcuts, key);
             if (k) {

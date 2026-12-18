@@ -106,8 +106,8 @@ def inspect(path):
     with path.open("rb") as f:
         size = os.fstat(f.fileno()).st_size
         magic = read(f, 4)
-        if magic in (b"RXP2", b"RXP3", b"RXP4", b"RXP5", b"RXP6"):
-            return rxp(f, size, magic.decode("ascii"))
+        if magic in (b"RXP2", b"RXP3", b"RXP4", b"RXP5", b"RXP6", b"RXP7", b"RXP8", b"RXP9", b"RXPA"):
+            return rxp(f, size, "RXP10" if magic == b"RXPA" else magic.decode("ascii"))
         if magic == b"8BPS":
             version, channels, h, w, bits, mode = struct.unpack(">H6xHIIHH", read(f, 22))
             require(version == 1 and w and h, "Unsupported PSD header")

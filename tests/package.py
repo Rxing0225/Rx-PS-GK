@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '2.1.0'
+VERSION = '2.5.0'
 
 
 def source_files():
@@ -63,7 +63,8 @@ def main():
     source = [(path, f'Rx-PS-{VERSION}/{name}') for path, name in source_files()]
     verification = []
     for case, names in {'test': ['results.txt'], 'ui': ['ui-test.txt'], 'review': ['review.txt'],
-                        'studio': ['studio.txt'], 'perf': ['timings.csv'], 'guide': ['standard.png', 'design.png'],
+                        'studio': ['studio.txt'], 'perf': ['timings.csv'],
+                        'guide': ['standard.png', 'design.png', 'live-text.png', 'looks.png', 'perspective.png'],
                         'commercial': ['commercial.txt']}.items():
         verification.extend((args.verification / case / n, f'{case}/{n}') for n in names)
     verification.append((args.extended / 'extended-input-sha256.txt', 'extended/input-sha256.txt'))
@@ -71,12 +72,18 @@ def main():
         verification.append((args.extended / case / 'studio.txt', f'extended/{case}.txt'))
     for path in sorted((args.verification / 'commercial').glob('*.psd')):
         verification.append((path, f'commercial/fixtures/{path.name}'))
-    for name in ('paragraph.rxp', 'clipping.rxp', 'clipping.png', 'exposure.rxp', 'exposure.png',
+    for name in ('live.rxp', 'smart-look.rxp', 'smart-expanded.rxp', 'paragraph.rxp', 'clipping.rxp', 'clipping.png', 'exposure.rxp', 'exposure.png',
                  'exposure-float.tif', 'design.rxp', 'spacing.rxp', 'clip-alpha.tif', 'hidden-alpha.tif', 'from-template.rxp', 'workflow.rxpt'):
+        verification.append((args.verification / 'commercial' / name, 'commercial/fixtures/' + name))
+    for name in ('styled.rxp','styled.png','edge.png','mixed.rxp', 'inline-type.png', 'photo-object.png', 'design-object.png', 'progressive.png'):
         verification.append((args.verification / 'commercial' / name, 'commercial/fixtures/' + name))
     verification.append((ROOT / 'tests/psd_fixtures.py', 'commercial/psd_fixtures.py'))
     verification.append((ROOT / 'tests/independent_psd.py', 'commercial/independent_psd.py'))
+    verification.append((ROOT / 'tests/compare_interactions.py', 'compare_interactions.py'))
     verification.append((ROOT / 'docs/verification.md', 'verification.md'))
+    verification.append((ROOT / 'docs/experience-audit.md', 'experience-audit.md'))
+    for name in ('paragraph-style.png','edge-preview.png','search.png','light.png','commercial-looks.png','photo.png','mixed-text.png'):
+        verification.append((args.verification / 'guide' / name, 'guide/' + name))
     verification.append((ROOT / 'docs/compatibility.md', 'compatibility.md'))
     if args.evidence:
         for path in sorted(args.evidence.iterdir()):

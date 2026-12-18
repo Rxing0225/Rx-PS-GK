@@ -137,7 +137,76 @@ struct Buffer {
 };
 Str typeface = L"微软雅黑";
 bool bold = false;
-Grid renderType(const TypeSpec& t) {
+// GDI measures the same face and tracking used by renderType. Keep UTF-16
+// offsets for the native EDIT control, including its extra CR per newline.
+struct PointMap {
+    struct Line {
+        int begin;
+        vector<int> offsets;
+        int top = 0, left = 0, height = 1, baseline = 0, breaks = 0;
+    };
+    vector<Line> lines;
+    int step = 1, height = 1;
+    void measure(HDC dc, const TypeSpec& s) {
+        lines.clear();
+        if (!s.pointText())
+            return;
+        TEXTMETRICW tm{};
+        check(GetTextMetricsW(dc, &tm), L"无法测量文字。");
+        height = tm.tmHeight;
+        step = height + s.leading;
+        for (size_t pos = 0; pos <= s.content.size();) {
+            auto end = s.content.find(L'\n',pos);
+            if (end == Str::npos)
+                end = s.content.size();
+            int n = int(end-pos);
+            Line line{int(pos),vector<int>(n+1)};
+            line.breaks = int(lines.size());
+            line.top = line.breaks*step;
+            line.height = height;
+            SIZE sz{};
+            if (n)
+                check(GetTextExtentExPointW(dc, s.content.data()+pos, n, INT_MAX, nullptr,
+                    line.offsets.data()+1,&sz), L"无法测量字距。");
+            lines.push_back(move(line));
+            pos = end+1;
+        }
+    }
+    P colorAt(const TypeSpec& s, int x, int y) const {
+        if (lines.empty() || s.inks.empty())
+            return s.ink;
+        auto& line = lines[min(int(lines.size())-1, (y-s.y)/step)];
+        if (line.offsets.size() < 2)
+            return s.ink;
+        int i = int(upper_bound(line.offsets.begin(),line.offsets.end(), x-s.x) - line.offsets.begin());
+        i = line.begin + clamp(i-1,0,int(line.offsets.size())-2);
+        return alpha(s.inks[i],a(s.ink));
+    }
+    int hit(const TypeSpec& s, int x, int y, bool extend) const {
+        if (lines.empty())
+            return -1;
+        int row = 0;
+        while (row+1 < int(lines.size()) && y-s.y >= lines[row+1].top)
+            ++row;
+        auto& line = lines[row];
+        x -= line.left;
+        if (!extend && (y < s.y || y >= s.y+line.top+line.height+s.leading || x < s.x-3 ||
+                        x > s.x+line.offsets.back()+4))
+            return -1;
+        int i = 0;
+        while (i+1 < int(line.offsets.size()) && (x-s.x)*2 >= line.offsets[i]+line.offsets[i+1])
+            ++i;
+        if (i && i+1 < int(line.offsets.size()) && IS_LOW_SURROGATE(s.content[line.begin+i]))
+            ++i;
+        return line.begin+i+line.breaks;
+    }
+};
+#include "type_layout.h"
+Grid renderType(const TypeSpec& t, PointMap* liveMap = nullptr) {
+    if (t.styled() || (t.paragraphWidth && t.content.find(L"\\n")==Str::npos)) {
+        PointMap lines;
+        return layoutType(t,liveMap ? *liveMap : lines);
+    }
     Grid img(doc.w, doc.h);
     Str str = t.content;
     for (size_t i = 0; (i = str.find(L"\\n", i)) != Str::npos; i++)
@@ -160,6 +229,12 @@ Grid renderType(const TypeSpec& t) {
     const bool paragraph = t.paragraphWidth > 0;
     if (t.tracking)
         SetTextCharacterExtra(buf.dc, t.tracking);
+    PointMap map;
+    auto& positions = liveMap ? *liveMap : map;
+    if (liveMap || !t.inks.empty()) {
+        check(t.inks.empty() || (t.inks.size() == t.content.size() && t.pointText()), L"局部字色无效。");
+        positions.measure(buf.dc, t);
+    }
     UINT flags = DT_NOPREFIX;
     if (paragraph) {
         flags |= DT_WORDBREAK;
@@ -219,7 +294,7 @@ Grid renderType(const TypeSpec& t) {
                 for (int xx = i; xx < min(img.w, i + buf.w); ++xx) {
                     int v = mul(lum(buf.ptr[(yy - j) * buf.w + xx - i]), a(t.ink));
                     if (v)
-                        img.put(xx, yy, alpha(t.ink, v));
+                        img.put(xx, yy, alpha(positions.colorAt(t,xx,yy), v));
                 }
         }
     img.type = make_shared<TypeSpec>(t);
